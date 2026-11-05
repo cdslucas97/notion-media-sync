@@ -157,9 +157,11 @@ def planejar(paginas: list, fonte: dict, eh_do_tipo, identidade, *,
                  normalizar(notion.ler_rich_text(props, COLUNA_TITULO_ORIGINAL))} - {""}
         ano = ano_de(notion.ler_numero(props, coluna_ano))
         achados = set()
+        if ano is None:
+            return achados  # sem ano não há como confirmar a troca: tratado como removido
         for nome in nomes:
             for imdb_id, ano_fonte in por_titulo.get(nome, ()):
-                if ano is None or ano_fonte is None or ano == ano_fonte:
+                if ano_fonte == ano:
                     achados.add(imdb_id)
         return achados
 

@@ -236,7 +236,8 @@ def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
         if len(plano.a_arquivar) > limite:
             # Registrado como falha: num agendamento, o código de saída avisa que algo está errado.
             bloqueio.append(f"trava de segurança: {len(plano.a_arquivar)} páginas sairiam de uma vez "
-                            f"(limite {limite}) — CSV suspeito, nada foi removido")
+                            f"(limite {limite}) — CSV suspeito, nada foi removido nem religado")
+            plano.trocas = []  # CSV suspeito: também não religa nada
         elif not arquivar:
             print("Nada foi movido para a lixeira. Esses itens serão ignorados na atualização.")
 
