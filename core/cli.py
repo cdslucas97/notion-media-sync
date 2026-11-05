@@ -6,9 +6,49 @@ scripts tenham exatamente o mesmo menu, o mesmo painel de progresso e o mesmo
 relatório final. Cada script apenas informa a descrição dos modos.
 """
 
+import argparse
 import re
 
 LARGURA = 60  # largura padrão das linhas decorativas
+
+# ----------------------------------------------------------------------
+# Modo não-assistido (sem perguntas): ativado por flags na linha de comando.
+# Sem flags, tudo continua interativo como antes.
+# ----------------------------------------------------------------------
+_AUTO = None  # dict com as respostas automáticas quando o modo está ativo
+
+
+def ativar_modo_automatico(atualizacao: str = "COMPLETA", adicionar_novos: bool = True,
+                           arquivar_removidos: bool = True) -> None:
+    """Responde sozinho a todas as perguntas (usado pelo sincronizar.py e por --nao-assistido)."""
+    global _AUTO
+    _AUTO = {"modo": atualizacao.upper(), "novos": adicionar_novos, "arquivar": arquivar_removidos}
+
+
+def modo_automatico() -> bool:
+    return _AUTO is not None
+
+
+def adicionar_argumentos(parser: argparse.ArgumentParser) -> None:
+    """Flags do modo não-assistido (comuns aos scripts e ao sincronizar.py)."""
+    parser.add_argument("--atualizacao", choices=["completa", "parcial", "status"], default="completa",
+                        help="tipo de atualização (padrão: completa)")
+    parser.add_argument("--novos", choices=["adicionar", "pular"], default="adicionar",
+                        help="itens novos da lista: adicionar todos ou pular (padrão: adicionar)")
+    parser.add_argument("--remocoes", choices=["arquivar", "manter"], default="arquivar",
+                        help="itens que saíram da lista: mandar para a lixeira (até 10 por vez) "
+                             "ou manter (padrão: arquivar)")
+
+
+def configurar_por_argumentos() -> None:
+    """Lê as flags de um script individual; com --nao-assistido, nenhuma pergunta é feita."""
+    parser = argparse.ArgumentParser(description="Sem flags, roda com o menu interativo.")
+    parser.add_argument("--nao-assistido", action="store_true",
+                        help="roda sem perguntas, com as opções abaixo")
+    adicionar_argumentos(parser)
+    args = parser.parse_args()
+    if args.nao_assistido:
+        ativar_modo_automatico(args.atualizacao, args.novos == "adicionar", args.remocoes == "arquivar")
 
 
 def exibir_cabecalho(titulo: str) -> None:
@@ -42,6 +82,11 @@ def menu_interativo(descricao_completa: str, descricao_parcial: str, exemplo_ids
     Retorna a tupla (modo, pausar_blocos, tamanho_bloco, lista_ids).
     O modo pode ser "COMPLETA", "PARCIAL" ou "STATUS".
     """
+    if _AUTO:
+        modo = _AUTO["modo"] if (permite_status or _AUTO["modo"] != "STATUS") else "COMPLETA"
+        print(f"\n[PASSO {passo_inicial}] Modo não-assistido: atualização {modo}, base inteira.")
+        return modo, False, 100, []
+
     passo_tipo = passo_inicial
     passo_fluxo = passo_inicial + 1
 
@@ -95,8 +140,15 @@ def menu_interativo(descricao_completa: str, descricao_parcial: str, exemplo_ids
     return modo, pausar_blocos, tamanho_bloco, lista_ids
 
 
-def confirmar(pergunta: str) -> bool:
-    """Pergunta genérica de Sim/Não. Retorna True para 'S'."""
+def confirmar(pergunta: str, chave_automatica: str = None) -> bool:
+    """
+    Pergunta genérica de Sim/Não. Retorna True para 'S'.
+    No modo não-assistido, responde com a opção `chave_automatica` (ex.: "novos").
+    """
+    if _AUTO and chave_automatica:
+        resposta = _AUTO[chave_automatica]
+        print(f"{pergunta} (S/N): {'S' if resposta else 'N'}  [automático]")
+        return resposta
     while True:
         resposta = input(f"{pergunta} (S/N): ").strip().upper()
         if resposta in ("S", "N"):
@@ -199,6 +251,8 @@ def perguntar_adicionar(indice: int, total: int, descricao: str) -> str:
     Pergunta se um item novo deve ser adicionado ao Notion.
     Retorna 'S' (sim), 'N' (não), 'T' (adicionar todos os restantes) ou 'C' (cancelar).
     """
+    if _AUTO:
+        return "T"  # só chega aqui se o modo automático escolheu adicionar os novos
     print(f"\n[{indice}/{total}] {descricao}")
     while True:
         resposta = input("Adicionar ao Notion? [S]im / [N]ão / [T]odos / [C]ancelar: ").strip().upper()
@@ -269,6 +323,17 @@ def confirmar_arquivamento(quantidade: int, limite_simples: int, limite_bloqueio
         print("   Isso costuma indicar CSV errado (outra lista, export de 'Your Ratings' ou arquivo")
         print("   incompleto). Nada será removido. Confira o export e rode de novo.")
         return False
+
+    if _AUTO:
+        if not _AUTO["arquivar"]:
+            print("\n[automático] --remocoes manter: nada vai para a lixeira.")
+            return False
+        if quantidade > limite_simples:
+            print(f"\n⚠️  [automático] São {quantidade} páginas (mais de {limite_simples}): no modo sem")
+            print("   perguntas nada é removido. Rode o script à mão para confirmar digitando ARQUIVAR.")
+            return False
+        print(f"\n[automático] Movendo {quantidade} página(s) para a lixeira (backup em data/backup_remocoes/).")
+        return True
 
     print("\nAs páginas vão para a LIXEIRA do Notion (dá para restaurá-las de lá) e uma cópia")
     print("de cada uma é salva antes em data/backup_remocoes/.")

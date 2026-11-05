@@ -40,7 +40,11 @@ absoluta: mínimo esforço manual recorrente. Simplicidade > completude. Custo z
   lista, oferece adicionar os novos → atualização reaproveita a mesma leitura e grava
   só o delta. TMDB enriquece séries (temporadas, episódios, anos) e serve de backup
   para filmes.
-- Execução atual exige ~6 interações manuais (menus) — a eliminar.
+- Modo não-assistido FEITO (04/11/2026): sincronizar.py (filmes+séries, sem perguntas,
+  curto-circuito se o export já foi sincronizado — data/ultima_sincronizacao.json) e
+  --nao-assistido nos scripts; sem flags = menu interativo. Em modo automático, lixeira
+  só até 10 páginas por vez. Tarefa "Notion Media Sync" no Agendador: diária 20:00,
+  pythonw.exe (sem janela), StartWhenAvailable.
 - Base atual (04/11/2026): 1.729 filmes no Notion (1.728 do CSV + 1 duplicata antiga de
   "Batem à Porta", resolvida na 1ª execução da reconciliação) · 278 séries · CSV com
   2.006 registros (filmes + séries juntos; cada script filtra o que lhe interessa)

@@ -202,7 +202,7 @@ def _sincronizar(client: notion.NotionClient, csv_db: dict, passo: int, caminho_
         return sinc
 
     print(f"\n🆕 Encontrei {len(candidatos)} filme(s) novo(s) no CSV.")
-    if not cli.confirmar("Deseja revisá-los para adicionar agora?"):
+    if not cli.confirmar("Deseja revisá-los para adicionar agora?", chave_automatica="novos"):
         print("Pulando a adição. Seguindo para a atualização.")
         return sinc
 
@@ -263,4 +263,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    cli.configurar_por_argumentos()
     main()

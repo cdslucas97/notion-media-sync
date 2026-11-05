@@ -292,6 +292,29 @@ python atualizar_series.py         # Séries
 python atualizar_filmes_tmdb.py    # Filmes via TMDB (backup — só se não tiver o CSV)
 ```
 
+### ⚡ Atalho: tudo de uma vez, sem perguntas
+
+```bash
+python sincronizar.py                     # filmes + séries, sem nenhuma pergunta
+python sincronizar.py --remocoes manter   # idem, mas nunca manda nada para a lixeira
+python sincronizar.py --sempre            # roda mesmo sem export novo
+```
+
+Ele traz o export novo da pasta Downloads, adiciona os itens novos, religa trocas de
+ID, manda para a lixeira o que saiu da lista (**até 10 por vez** — acima disso nada é
+removido e o log pede que você rode à mão) e atualiza tudo no modo COMPLETA. Se o
+export mais recente já foi sincronizado, encerra na hora, sem chamar nenhuma API.
+Cada script também aceita `--nao-assistido` (com `--atualizacao`, `--novos`,
+`--remocoes`); sem flags, o menu interativo continua igual.
+
+**Agendado no Windows:** a tarefa "Notion Media Sync" do Agendador de Tarefas roda
+`sincronizar.py` todo dia às 20:00 (ou assim que o PC ligar, se estava desligado), em
+segundo plano. Seu único trabalho passa a ser **exportar e baixar a lista no IMDb**.
+Para conferir: abra os arquivos mais recentes de `logs/`. Para mudar o horário ou
+desligar: Agendador de Tarefas → Biblioteca → "Notion Media Sync".
+
+### Passo a passo (modo interativo)
+
 Os scripts seguem o **mesmo fluxo**, em três passos:
 
 **Passo 1 — Sincronizar com a sua lista** (só nos scripts que usam CSV)
