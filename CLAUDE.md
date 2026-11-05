@@ -24,20 +24,26 @@ absoluta: mínimo esforço manual recorrente. Simplicidade > completude. Custo z
 
 ## Estado atual do código (legado a evoluir — mapa real)
 - core/ modular já existente:
-  config.py (credenciais/validação) · notion.py (cliente API Notion + retry) ·
-  tmdb.py (cliente TMDB) · csv_loader.py (descoberta/leitura do CSV mais recente) ·
-  bypass.py (correções manuais por ID) · status.py (regra do Status) ·
-  diff.py (registro antigo→novo) · log.py (log por execução) ·
-  cli.py (menus interativos e relatório) · runner.py (laço: paginação, delta,
-  kill-switch após 10 falhas seguidas)
+  config.py (credenciais/validação, RAIZ_PROJETO) · notion.py (cliente API Notion +
+  retry, carregar_base, arquivar_pagina, NotionErro) · tmdb.py (cliente TMDB:
+  None = não existe, TMDBIndisponivel = falha temporária) · csv_loader.py (importa
+  export novo da pasta Downloads, valida colunas, lê o CSV mais recente) ·
+  reconciliacao.py (removidos da fonte + troca de ID do IMDb) · bypass.py (correções
+  manuais por ID + validação) · status.py (regra do Status) · diff.py (registro
+  antigo→novo) · log.py (log por execução) · cli.py (menus interativos e relatório) ·
+  runner.py (laço sobre a base em memória, delta, IGNORADO, kill-switch após 10
+  falhas seguidas, código de saída)
 - Entrypoints atuais: atualizar_filmes_csv.py (principal) ·
   atualizar_series.py (CSV + TMDB) · atualizar_filmes_tmdb.py (backup sem CSV)
-- Fluxo atual: CSV exportado do IMDb (pasta data/, usa o mais recente) → casa por
-  código IMDb (coluna URL) → grava só o delta. TMDB enriquece séries
-  (temporadas, episódios, anos) e serve de backup para filmes.
+- Fluxo atual: CSV exportado do IMDb (pasta data/, usa o mais recente) → PASSO 1 com
+  UMA leitura da base: religa trocas de ID, oferece mandar à lixeira o que saiu da
+  lista, oferece adicionar os novos → atualização reaproveita a mesma leitura e grava
+  só o delta. TMDB enriquece séries (temporadas, episódios, anos) e serve de backup
+  para filmes.
 - Execução atual exige ~6 interações manuais (menus) — a eliminar.
-- Base atual: 1.121 filmes no Notion · ~140 séries · CSV com 1.270 registros
-  (filmes + séries juntos; cada script filtra o que lhe interessa)
+- Base atual (04/11/2026): 1.729 filmes no Notion (1.728 do CSV + 1 duplicata antiga de
+  "Batem à Porta", resolvida na 1ª execução da reconciliação) · 278 séries · CSV com
+  2.006 registros (filmes + séries juntos; cada script filtra o que lhe interessa)
 
 ## Databases no Notion (colunas exatas)
 ### Tabela de Filmes
@@ -57,13 +63,20 @@ Título Original (Text) | Status (tipo Status)
   (já existem, criadas à mão). Opções exatas:
   Filmes: Não Assistido · Reassistir · Na Fila · Assistido
   Séries: Não Assistido · Assistindo · Na Fila · Última Temporada Assistida · Assistido
-- Regra de Status protege estados intencionais: nunca rebaixar Reassistir, Assistindo,
-  Última Temporada Assistida. Lógica completa em core/status.py — REUTILIZAR, não recriar.
+- Regra de Status protege estados intencionais: nunca rebaixar Reassistir (com nota),
+  Assistindo, Última Temporada Assistida. "Reassistir" SEM nota vira "Não Assistido"
+  (documentado no README). Lógica completa em core/status.py — REUTILIZAR, não recriar.
 - Premissa do Status: usuário avalia tudo que consome (nota existente = assistido;
   watchlist sem nota = na fila / não assistido).
 - core/bypass.py: correções manuais por ID IMDb sobrescrevem QUALQUER fonte.
-  Todo adaptador novo DEVE aplicar o bypass após o enriquecimento.
-- Sincronização NUNCA apaga itens do Notion; só adiciona/atualiza. Remoções são manuais.
+  Todo adaptador novo DEVE aplicar o bypass após o enriquecimento — inclusive quando o
+  enriquecimento falha (sem TMDB, os campos estruturais ficam como estão no Notion).
+- Remoções (decisão do usuário em 04/11/2026, substitui o antigo "nunca apaga"): o que
+  sai da fonte vai para a LIXEIRA do Notion (in_trash, restaurável) — nunca exclusão
+  definitiva —, só com confirmação, com backup JSON em data/backup_remocoes/ e travas
+  (>10 páginas exige digitar ARQUIVAR; >25% da base bloqueia). Troca de ID do IMDb →
+  religar a página antiga (só a URL), nunca duplicar. Lógica em core/reconciliacao.py
+  (independente da fonte) — REUTILIZAR nos adaptadores novos.
 - Itens novos herdam o ícone de uma página existente da base (visual padronizado).
 - Gêneros/Diretores/Categoria: tags de Select/Multi-select criadas automaticamente
   pelo script conforme escreve.
@@ -79,7 +92,19 @@ Título Original (Text) | Status (tipo Status)
 - TMDB com language=pt-BR + append_to_response=credits preenche TODAS as lacunas acima
   em 1 chamada por título (título PT, diretores, temporadas, last_air_date, type=Miniseries)
 - Gêneros: Trakt entrega slugs EN → traduzir via dicionário estático no código (zero API)
-- Conta Trakt free: 100k histórico, 10k ratings, 250 watchlist — folga de décadas
+- Conta Trakt free: 100k histórico, 10k ratings, 250 watchlist. ⚠️ A watchlist NÃO tem
+  folga: em 24/10/2026 a lista do IMDb tinha 1.290 itens sem nota (5,2× o limite)
+- IMDb funde cadastros e troca o ID (ex.: tt15679400 → tt8272064, mesmo Created/Position
+  no export) — a reconciliação reconhece por título (PT ou original) + ano
+- IMDb: não há forma oficial/gratuita de baixar a lista do usuário (rota /export morreu
+  em jun/2024, RSS extinto, desafio AWS WAF desde mar/2026; termos proíbem automação).
+  Máximo legítimo: usuário exporta/baixa; o script importa o UUID.csv da pasta Downloads
+- IMDb Non-Commercial Datasets: title.ratings.tsv.gz (~8,7 MB, diário) = nota oficial do
+  site para a base inteira em 1 GET (uso pessoal não comercial)
+- Notion: PATCH /pages/{id} {"in_trash": true} funciona na 2022-06-28; lixeira guarda 30
+  dias; arquivadas somem do query. Limite ~180 req/min por conexão
+- TMDB number_of_seasons/number_of_episodes contam temporadas/episódios ANUNCIADOS
+  (explica flip-flop de "Temporadas" nos logs)
 - OAuth Trakt: renovar token SOMENTE quando expirado (há rate limit não documentado
   em reautenticações)
 - Hardcover: API GraphQL gratuita (https://api.hardcover.app/v1/graphql), token
@@ -99,6 +124,8 @@ Título Original (Text) | Status (tipo Status)
 
 ## Decisões já tomadas
 - Fonte da verdade filmes/séries: Trakt (substitui CSV do IMDb; gatilho = avaliar no app)
+  ⚠️ EM REVISÃO (04/11/2026): a watchlist free do Trakt (250) não comporta os 1.290 itens
+  sem nota e VIP fere o custo zero — reconfirmar com o usuário antes de executar a Fase 1
 - Enriquecimento: TMDB pt-BR, só em inserts + re-enriquecimento periódico restrito a
   séries com status "returning series"
 - Livros: Hardcover como fonte (greenfield — usuário não registra leituras hoje)
@@ -115,4 +142,5 @@ Título Original (Text) | Status (tipo Status)
 
 ## Decisão PENDENTE (perguntar ao usuário quando relevante)
 - Coluna "IMDb" (nota): proxy Trakt (grátis, vem no bulk) vs OMDb API só para itens
-  novos + congelar as notas legadas
+  novos + congelar as notas legadas vs IMDb Non-Commercial Datasets (title.ratings,
+  nota oficial, 1 GET diário — opção recomendada pela auditoria de 04/11/2026)

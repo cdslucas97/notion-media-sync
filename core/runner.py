@@ -11,82 +11,120 @@ recebida como uma função (`processar_item`). Assim, o entrypoint cuida apenas 
 regra de negócio específica, e toda a "mecânica" do laço fica aqui.
 
 `processar_item(imdb_id, page)` deve retornar uma tupla `(status, info)`:
-    status -> SUCESSO, INALTERADO ou FALHA (constantes deste módulo)
-    info   -> lista das mudanças (quando SUCESSO), motivo da falha (quando FALHA)
-              ou None (quando INALTERADO)
+    status -> SUCESSO, INALTERADO, IGNORADO ou FALHA (constantes deste módulo)
+    info   -> lista das mudanças (SUCESSO), motivo (IGNORADO / FALHA) ou None (INALTERADO)
+
+IGNORADO é para itens que não devem ser processados mas também não são erro (ex.:
+página de um título que saiu da sua lista e você preferiu não remover). Não conta
+para o aborto de segurança.
 """
 
 import time
+from dataclasses import dataclass, field
 
-from core import cli, notion
+from core import cli, notion, reconciliacao
 from core.tmdb import TMDBAuthError
 
 # Status possíveis devolvidos por `processar_item`.
 SUCESSO = "SUCCESS"
 INALTERADO = "UNCHANGED"
+IGNORADO = "SKIPPED"
 FALHA = "FAILURE"
 
-# Pausa entre escritas para respeitar o limite de taxa do Notion (~3 req/s).
-PAUSA_ENTRE_ESCRITAS = 1
+# Pausa entre escritas para respeitar o limite de taxa do Notion (média de 3 req/s).
+# Cada requisição já leva ~0,5–1 s; o retry trata um eventual HTTP 429.
+PAUSA_ENTRE_ESCRITAS = 0.35
 # Aborta a execução após esta quantidade de falhas consecutivas (proteção).
 LIMITE_FALHAS_CONSECUTIVAS = 10
 
 
+@dataclass
+class Resultado:
+    """Contadores e registros de uma execução do laço."""
+    sucessos: int = 0
+    inalterados: int = 0
+    consecutivos: int = 0
+    sucessos_log: list = field(default_factory=list)   # [(nome, [mudanças])]
+    falhas_log: list = field(default_factory=list)     # [str]
+    ignorados_log: list = field(default_factory=list)  # [str]
+    interrompido: str = ""                              # motivo, se o laço parou antes do fim
+
+
 def processar_base(client: notion.NotionClient, processar_item, *, pausar: bool,
                    tamanho_bloco: int, lista_ids: list,
-                   nome_entidade: str, coluna_titulo: str, total: int = None) -> tuple:
+                   nome_entidade: str, coluna_titulo: str, paginas: list = None) -> Resultado:
     """
-    Executa o processamento e devolve (sucessos, inalterados, sucessos_log, falhas_log).
+    Executa o processamento e devolve um `Resultado`.
 
-    `sucessos_log` é uma lista de (nome, [mudanças]); `falhas_log`, de strings.
-    `total` é o tamanho da base, se já conhecido (os scripts de CSV o obtêm na
-    varredura de sincronização e o repassam, evitando uma segunda contagem). Quando
-    None (caso do backup), a rota de base completa conta a base por conta própria.
+    `paginas` é a base já carregada em memória (os scripts de CSV a obtêm na
+    varredura do PASSO 1 e a repassam, evitando uma segunda leitura completa).
+    Quando None (caso do backup), a base é lida aqui, bloco a bloco.
     Encaminha para a rota de "lista específica" ou de "base completa" conforme
     `lista_ids` esteja preenchida ou não.
     """
-    estado = {"sucessos": 0, "inalterados": 0, "consecutivos": 0}
-    sucessos_log = []
-    falhas_log = []
+    resultado = Resultado()
 
-    # As listas de log são mutadas dentro das rotas; se um erro de autenticação do
-    # TMDB interromper o laço no meio, o que já foi acumulado é preservado e ainda
-    # vai para o arquivo de log (em vez de o script morrer sem registrar nada).
+    # O resultado é mutado dentro das rotas; se o laço for interrompido no meio
+    # (chave do TMDB inválida, Notion fora do ar, Ctrl+C), o que já foi acumulado
+    # é preservado e ainda vai para o arquivo de log.
     try:
         if lista_ids:
-            _rota_lista_especifica(client, processar_item, lista_ids,
-                                   nome_entidade, estado, sucessos_log, falhas_log)
+            _rota_lista_especifica(client, processar_item, lista_ids, nome_entidade, resultado)
         else:
             _rota_base_completa(client, processar_item, pausar, tamanho_bloco,
-                                nome_entidade, coluna_titulo, estado, sucessos_log, falhas_log, total)
-    except TMDBAuthError as erro:
+                                nome_entidade, coluna_titulo, resultado, paginas)
+    except (TMDBAuthError, notion.NotionErro) as erro:
+        resultado.interrompido = str(erro)
         print(f"\n🛑 INTERROMPIDO: {erro}")
         print("   O log do que já foi processado até aqui será salvo mesmo assim.")
+    except KeyboardInterrupt:
+        resultado.interrompido = "interrompido pelo usuário (Ctrl+C)"
+        print("\n⏹️  Interrompido pelo usuário. O log do que já foi processado será salvo.")
 
-    return estado["sucessos"], estado["inalterados"], sucessos_log, falhas_log
+    return resultado
 
 
-def _avaliar_resultado(status: str, info, nome_log: str,
-                       estado: dict, sucessos_log: list, falhas_log: list) -> None:
+def _executar_item(processar_item, imdb_id: str, page: dict) -> tuple:
+    """
+    Chama `processar_item` isolando erros inesperados: um problema num único item
+    (dado estranho, bug) vira FALHA daquele item — e o laço segue, com o log
+    garantido — em vez de derrubar a rodada inteira. Erros de sistema (chave do
+    TMDB, Notion fora do ar) e Ctrl+C continuam interrompendo o laço.
+    """
+    try:
+        return processar_item(imdb_id, page)
+    except (TMDBAuthError, notion.NotionErro):
+        raise
+    except Exception as erro:  # noqa: BLE001 — isolamento proposital por item
+        return FALHA, f"erro inesperado: {erro.__class__.__name__}: {erro}"
+
+
+def _avaliar_resultado(status: str, info, nome_log: str, resultado: Resultado,
+                       imdb_id: str = None) -> None:
     """Imprime o desfecho de um item e atualiza os contadores/registros compartilhados."""
+    # Em falhas e ignorados, o código IMDb vai junto: é o que você usa para achar o item.
+    rotulo = f"{nome_log} [{imdb_id}]" if imdb_id and imdb_id != nome_log else nome_log
     if status == SUCESSO:
         mudancas = info or []
         print(f"[{' | '.join(mudancas)}] - [Atualizado]")
-        sucessos_log.append((nome_log, mudancas))
-        estado["sucessos"] += 1
-        estado["consecutivos"] = 0
+        resultado.sucessos_log.append((nome_log, mudancas))
+        resultado.sucessos += 1
+        resultado.consecutivos = 0
     elif status == INALTERADO:
         print("[Inalterado - nada a escrever]")
-        estado["inalterados"] += 1
-        estado["consecutivos"] = 0
+        resultado.inalterados += 1
+        resultado.consecutivos = 0
+    elif status == IGNORADO:
+        # Neutro para o aborto de segurança: não é falha, mas também não prova que a API está ok.
+        print(f"[Ignorado: {info}]")
+        resultado.ignorados_log.append(f"{rotulo} ({info})")
     else:  # FALHA
         print(f"[Falha: {info}]")
-        falhas_log.append(f"{nome_log} ({info})")
-        estado["consecutivos"] += 1
+        resultado.falhas_log.append(f"{rotulo} ({info})")
+        resultado.consecutivos += 1
 
 
-def _rota_lista_especifica(client, processar_item, lista_ids,
-                           nome_entidade, estado, sucessos_log, falhas_log) -> None:
+def _rota_lista_especifica(client, processar_item, lista_ids, nome_entidade, resultado) -> None:
     """Processa apenas os IDs informados manualmente pelo usuário."""
     print(f"\n🚀 Processamento direcionado: {len(lista_ids)} item(ns).")
     print("-" * cli.LARGURA)
@@ -97,62 +135,58 @@ def _rota_lista_especifica(client, processar_item, lista_ids,
         page = client.buscar_por_imdb_id(imdb_id)
         if not page:
             print("[Falha: não localizado no Notion]")
-            falhas_log.append(f"{imdb_id} (ausente no Notion)")
+            resultado.falhas_log.append(f"{imdb_id} (ausente no Notion)")
         else:
-            status, info = processar_item(imdb_id, page)
-            _avaliar_resultado(status, info, imdb_id, estado, sucessos_log, falhas_log)
+            status, info = _executar_item(processar_item, imdb_id, page)
+            _avaliar_resultado(status, info, imdb_id, resultado)
 
         # Cada iteração faz ao menos uma busca no Notion, então sempre pausa.
         time.sleep(PAUSA_ENTRE_ESCRITAS)
 
 
-def _rota_base_completa(client, processar_item, pausar, tamanho_bloco,
-                        nome_entidade, coluna_titulo, estado, sucessos_log, falhas_log,
-                        total=None) -> None:
-    """Percorre toda a base do Notion, em blocos paginados."""
-    # Reaproveita o total já conhecido (da varredura de sincronização); se não houver,
-    # conta a base por conta própria (caso do script de backup, que não sincroniza).
-    if total is None:
-        total = client.contar_total()
+def _blocos_em_memoria(paginas, tamanho_bloco):
+    """Fatia a base já carregada em memória: gera (bloco, ainda_ha_mais)."""
+    for inicio in range(0, len(paginas), tamanho_bloco):
+        yield paginas[inicio:inicio + tamanho_bloco], inicio + tamanho_bloco < len(paginas)
 
-    if total == "Desconhecido":
-        print("⚠️ Não foi possível contar a base. Seguindo sem o total no painel.")
-    else:
-        print(f"✔️  Base remota mapeada: {total} registro(s) no Notion.")
+
+def _rota_base_completa(client, processar_item, pausar, tamanho_bloco,
+                        nome_entidade, coluna_titulo, resultado, paginas=None) -> None:
+    """Percorre toda a base do Notion, em blocos (lida uma única vez)."""
+    if paginas is None:
+        # Caso do backup (sem PASSO 1): uma única leitura, que já dá o total.
+        paginas = client.carregar_base().paginas
+    total = len(paginas)
+    print(f"✔️  Base remota mapeada: {total} registro(s) no Notion.")
 
     print(f"\n🚀 Iniciando processamento contínuo...")
 
     contador = 1
-    cursor = None
-    has_more = True
-
-    while has_more:
-        bloco, cursor, has_more = client.buscar_bloco(tamanho_bloco, cursor)
-        if not bloco:
-            break
-
+    for bloco, has_more in _blocos_em_memoria(paginas, tamanho_bloco):
         for page in bloco:
             titulo = notion.ler_titulo(page.get("properties", {}), coluna_titulo) or "Título Desconhecido"
             imdb_id = notion.extrair_imdb_id(page)
 
             if not imdb_id:
                 print(f"{nome_entidade} {contador:04d} - {titulo} - [Falha: URL inválida no Notion]")
-                falhas_log.append(f"{titulo} (URL inválida no Notion)")
-                estado["consecutivos"] += 1
+                resultado.falhas_log.append(f"{titulo} (URL inválida no Notion)")
+                resultado.consecutivos += 1
                 contador += 1
                 # Uma base só de URLs inválidas também deve disparar o aborto.
-                if estado["consecutivos"] >= LIMITE_FALHAS_CONSECUTIVAS:
+                if resultado.consecutivos >= LIMITE_FALHAS_CONSECUTIVAS:
                     print(f"\n🛑 ABORTO DE SEGURANÇA: {LIMITE_FALHAS_CONSECUTIVAS} falhas consecutivas.")
+                    resultado.interrompido = f"aborto de segurança ({LIMITE_FALHAS_CONSECUTIVAS} falhas seguidas)"
                     return
                 continue
 
             print(f"{nome_entidade} {contador:04d} - {titulo}...", end=" ", flush=True)
-            status, info = processar_item(imdb_id, page)
-            _avaliar_resultado(status, info, titulo, estado, sucessos_log, falhas_log)
+            status, info = _executar_item(processar_item, imdb_id, page)
+            _avaliar_resultado(status, info, titulo, resultado, imdb_id)
 
             # Aborta se houver falhas demais em sequência (evita "queimar" a base).
-            if estado["consecutivos"] >= LIMITE_FALHAS_CONSECUTIVAS:
+            if resultado.consecutivos >= LIMITE_FALHAS_CONSECUTIVAS:
                 print(f"\n🛑 ABORTO DE SEGURANÇA: {LIMITE_FALHAS_CONSECUTIVAS} falhas consecutivas.")
+                resultado.interrompido = f"aborto de segurança ({LIMITE_FALHAS_CONSECUTIVAS} falhas seguidas)"
                 return
 
             contador += 1
@@ -165,27 +199,90 @@ def _rota_base_completa(client, processar_item, pausar, tamanho_bloco,
             cli.imprimir_progresso(contador - 1, total)
             if not cli.confirmar_proximo_lote(tamanho_bloco):
                 print("Operação encerrada pelo usuário.")
+                resultado.interrompido = "encerrado pelo usuário entre blocos"
                 return
+
+
+@dataclass
+class Sincronizacao:
+    """O que o PASSO 1 fez, e a base já atualizada em memória para a atualização."""
+    paginas: list
+    adicionados_log: list = field(default_factory=list)
+    religados_log: list = field(default_factory=list)
+    removidos_log: list = field(default_factory=list)
+    falhas_log: list = field(default_factory=list)
+
+
+def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
+                      coluna_titulo: str, coluna_ano: str, prefixo: str,
+                      fonte_descricao: str = "") -> Sincronizacao:
+    """
+    Trata o que SAIU da fonte e o que só TROCOU DE ID (regras em core/reconciliacao.py):
+    mostra o plano, pede confirmação para o que vai para a lixeira e aplica.
+
+    Devolve uma `Sincronizacao` com as páginas que continuam na base (sem as
+    arquivadas; com a URL nova nas religadas) e os registros para o log.
+    """
+    plano = reconciliacao.planejar(base.paginas, fonte, eh_do_tipo, identidade,
+                                   coluna_titulo=coluna_titulo, coluna_ano=coluna_ano)
+    cli.exibir_plano_reconciliacao(plano)
+
+    arquivar = False
+    bloqueio = []
+    if plano.a_arquivar:
+        limite = reconciliacao.limite_bloqueio(base.total)
+        arquivar = cli.confirmar_arquivamento(
+            len(plano.a_arquivar), reconciliacao.LIMITE_CONFIRMACAO_SIMPLES, limite)
+        if len(plano.a_arquivar) > limite:
+            # Registrado como falha: num agendamento, o código de saída avisa que algo está errado.
+            bloqueio.append(f"trava de segurança: {len(plano.a_arquivar)} páginas sairiam de uma vez "
+                            f"(limite {limite}) — CSV suspeito, nada foi removido")
+        elif not arquivar:
+            print("Nada foi movido para a lixeira. Esses itens serão ignorados na atualização.")
+
+    religados, removidos, falhas, arquivados = reconciliacao.aplicar(
+        client, plano, arquivar=arquivar, prefixo=prefixo, fonte=fonte_descricao,
+        pausa=PAUSA_ENTRE_ESCRITAS)
+    if religados or removidos:
+        print(f"✔️  {len(religados)} página(s) religada(s) ao novo ID · "
+              f"{len(removidos)} movida(s) para a lixeira.")
+    for falha in falhas:
+        print(f"⚠️  {falha}")
+
+    restantes = [p for p in base.paginas if p["id"] not in arquivados]
+    return Sincronizacao(restantes, religados_log=religados, removidos_log=removidos,
+                         falhas_log=bloqueio + falhas)
+
+
+def codigo_de_saida(resultado: Resultado, sinc: Sincronizacao = None) -> int:
+    """Código de saída do processo: 0 = tudo certo; 1 = houve falhas ou interrupção (útil para agendamento)."""
+    falhou = bool(resultado.falhas_log or resultado.interrompido or (sinc and sinc.falhas_log))
+    return 1 if falhou else 0
 
 
 def sincronizar_novos(criar_item, candidatos: list) -> tuple:
     """
     Pergunta, um a um, se cada candidato deve ser adicionado ao Notion e o cria.
-    Retorna (adicionados_log, ignorados, falhas_log), onde `adicionados_log` é a
-    lista dos nomes efetivamente adicionados (para o relatório e o log).
+    Retorna (adicionados_log, ignorados, falhas_log, paginas_criadas), onde
+    `adicionados_log` é a lista dos nomes efetivamente adicionados (para o relatório
+    e o log) e `paginas_criadas`, as páginas devolvidas pela API (entram na
+    atualização sem precisar reler a base).
 
     Parâmetros:
         criar_item  Função `criar_item(imdb_id, row)` que cria a página no Notion e
-                    devolve (status, mensagem). status: SUCESSO ou FALHA.
+                    devolve (status, info): SUCESSO com a página criada em `info`,
+                    ou FALHA com o motivo.
         candidatos  Lista (não vazia) de tuplas (imdb_id, row, descricao).
     """
     adicionados_log = []
     ignorados = 0
     falhas_log = []
+    paginas_criadas = []
     print("-" * cli.LARGURA)
 
     adicionar_todos = False
     total = len(candidatos)
+    consecutivas = 0
 
     for indice, (imdb_id, row, descricao) in enumerate(candidatos, start=1):
         # Pede confirmação, a menos que o usuário já tenha escolhido "Todos".
@@ -201,14 +298,27 @@ def sincronizar_novos(criar_item, candidatos: list) -> tuple:
                 adicionar_todos = True
 
         print(f"  ➕ Adicionando: {descricao}...", end=" ", flush=True)
-        status, mensagem = criar_item(imdb_id, row)
+        try:
+            status, info = criar_item(imdb_id, row)
+        except notion.NotionErro as erro:
+            status, info = FALHA, str(erro)
+        except Exception as erro:  # noqa: BLE001 — um item problemático não derruba a sincronização
+            status, info = FALHA, f"erro inesperado: {erro.__class__.__name__}: {erro}"
         if status == SUCESSO:
             print("[Adicionado]")
             adicionados_log.append(descricao)
+            if isinstance(info, dict):
+                paginas_criadas.append(info)
+            consecutivas = 0
         else:
-            print(f"[Falha: {mensagem}]")
-            falhas_log.append(f"{descricao} ({mensagem})")
+            print(f"[Falha: {info}]")
+            falhas_log.append(f"{descricao} [{imdb_id}] ({info})")
+            consecutivas += 1
+            # Mesma proteção do laço principal: falha em série = problema de sistema.
+            if consecutivas >= LIMITE_FALHAS_CONSECUTIVAS:
+                print(f"\n🛑 ABORTO DE SEGURANÇA: {LIMITE_FALHAS_CONSECUTIVAS} falhas consecutivas ao adicionar.")
+                break
 
         time.sleep(PAUSA_ENTRE_ESCRITAS)
 
-    return adicionados_log, ignorados, falhas_log
+    return adicionados_log, ignorados, falhas_log, paginas_criadas

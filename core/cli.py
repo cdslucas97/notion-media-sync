@@ -6,6 +6,8 @@ scripts tenham exatamente o mesmo menu, o mesmo painel de progresso e o mesmo
 relatório final. Cada script apenas informa a descrição dos modos.
 """
 
+import re
+
 LARGURA = 60  # largura padrão das linhas decorativas
 
 
@@ -78,12 +80,13 @@ def menu_interativo(descricao_completa: str, descricao_parcial: str, exemplo_ids
 
     if fluxo == "3":
         print(f"\n📝 Informe os IDs do IMDb separados por vírgula (ex.: {exemplo_ids})")
-        entrada = input("IDs: ").strip()
-        # Mantém apenas códigos que começam com 'tt' (higieniza a entrada).
-        lista_ids = [i.strip() for i in entrada.split(",") if i.strip().startswith("tt")]
-        if not lista_ids:
-            print("❌ Nenhum ID válido detectado. Encerrando.")
-            raise SystemExit(1)
+        print("   (também vale colar os links do IMDb)")
+        while not lista_ids:
+            entrada = input("IDs: ").strip()
+            # Extrai os códigos tt… (aceita links colados e maiúsculas) sem repetir.
+            lista_ids = list(dict.fromkeys(re.findall(r"tt\d+", entrada.lower())))
+            if not lista_ids:
+                print("❌ Nenhum ID válido detectado (formato: tt1234567). Tente de novo.")
     else:
         pausar_blocos = (fluxo == "2")
         if pausar_blocos:
@@ -145,13 +148,20 @@ MAX_LISTAGEM_RELATORIO = 30
 
 
 def imprimir_relatorio(sucessos: int, inalterados: int, sucessos_log: list,
-                       falhas: list, caminho_log: str = None) -> None:
+                       falhas: list, caminho_log: str = None, *, ignorados: list = None,
+                       avisos: list = None, interrompido: str = "") -> None:
     """Imprime o relatório de auditoria ao final da execução."""
+    ignorados = ignorados or []
+    avisos = avisos or []
     print("\n" + "=" * LARGURA)
     print("📊  RELATÓRIO DE EXECUÇÃO DA SESSÃO")
     print("=" * LARGURA)
+    if interrompido:
+        print(f"  ⚠️  Execução interrompida: {interrompido}")
     _linha_relatorio("Atualizados com sucesso ", sucessos)
     _linha_relatorio("Inalterados (já em dia) ", inalterados)
+    if ignorados:
+        _linha_relatorio("Ignorados (fora da lista) ", len(ignorados))
     _linha_relatorio("Falhas / não processados ", len(falhas))
 
     if sucessos_log:
@@ -163,6 +173,16 @@ def imprimir_relatorio(sucessos: int, inalterados: int, sucessos_log: list,
         restantes = len(sucessos_log) - MAX_LISTAGEM_RELATORIO
         if restantes > 0:
             print(f"  ... e mais {restantes} item(ns) — veja o log completo.")
+
+    if ignorados:
+        print("\n--- Ignorados (saíram da lista do IMDb e não foram removidos) ---")
+        for item in ignorados:
+            print(f"  - {item}")
+
+    if avisos:
+        print("\n--- Avisos ---")
+        for aviso in avisos:
+            print(f"  - {aviso}")
 
     if falhas:
         print("\n--- Entradas não processadas ---")
@@ -201,3 +221,59 @@ def imprimir_relatorio_sincronizacao(adicionados: int, ignorados: int, falhas: l
         for falha in falhas:
             print(f"  - {falha}")
     print("=" * LARGURA)
+
+
+# ----------------------------------------------------------------------
+# Reconciliação (PASSO 1): itens que saíram da lista e trocas de ID
+# ----------------------------------------------------------------------
+def exibir_plano_reconciliacao(plano) -> None:
+    """Lista, antes de qualquer escrita, o que a reconciliação encontrou."""
+    if plano.vazio:
+        print("✔️  Nada saiu da sua lista e nenhum ID do IMDb mudou.")
+        return
+
+    if plano.trocas:
+        print(f"\n🔁 {len(plano.trocas)} troca(s) de ID no IMDb (mesmo título, código tt… novo):")
+        for troca in plano.trocas:
+            print(f"   - {troca.descricao}: {troca.id_antigo} → {troca.id_novo}")
+            if troca.duplicata:
+                print("     ↳ já existe uma cópia com o ID novo, criada depois. Esta página (com o que")
+                print("       você marcou à mão) é mantida e religada; a cópia vai para a lixeira.")
+
+    if plano.remocoes:
+        print(f"\n🗑️  {len(plano.remocoes)} item(ns) saíram da sua lista do IMDb:")
+        for remocao in plano.remocoes[:MAX_LISTAGEM_RELATORIO]:
+            print(f"   - {remocao.descricao} [{remocao.imdb_id}]")
+        if len(plano.remocoes) > MAX_LISTAGEM_RELATORIO:
+            print(f"   ... e mais {len(plano.remocoes) - MAX_LISTAGEM_RELATORIO}.")
+
+    if plano.ambiguos:
+        print(f"\n❓ {len(plano.ambiguos)} caso(s) ambíguo(s) — nada será feito com eles; confira à mão:")
+        for texto in plano.ambiguos:
+            print(f"   - {texto}")
+
+
+def confirmar_arquivamento(quantidade: int, limite_simples: int, limite_bloqueio: int) -> bool:
+    """
+    Pede autorização para mover `quantidade` páginas para a lixeira do Notion.
+
+    - Até `limite_simples`: pergunta S/N.
+    - Acima disso: exige digitar ARQUIVAR (evita confirmar no automático).
+    - Acima de `limite_bloqueio`: recusa sem perguntar — tantos itens sumindo de uma
+      vez indicam CSV errado (outra lista, export de avaliações, arquivo incompleto).
+    """
+    if quantidade <= 0:
+        return False
+    if quantidade > limite_bloqueio:
+        print(f"\n🛑 TRAVA DE SEGURANÇA: {quantidade} páginas sairiam de uma vez (limite: {limite_bloqueio}).")
+        print("   Isso costuma indicar CSV errado (outra lista, export de 'Your Ratings' ou arquivo")
+        print("   incompleto). Nada será removido. Confira o export e rode de novo.")
+        return False
+
+    print("\nAs páginas vão para a LIXEIRA do Notion (dá para restaurá-las de lá) e uma cópia")
+    print("de cada uma é salva antes em data/backup_remocoes/.")
+    if quantidade > limite_simples:
+        resposta = input(f"São {quantidade} páginas. Para confirmar, digite exatamente ARQUIVAR "
+                         "(qualquer outra coisa cancela): ").strip()
+        return resposta == "ARQUIVAR"
+    return confirmar(f"Mover {quantidade} página(s) para a lixeira do Notion?")

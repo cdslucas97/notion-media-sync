@@ -5,17 +5,23 @@ Este é o script PRINCIPAL para filmes. Ele lê os dados diretamente do arquivo 
 (rápido e sem depender de APIs externas para os metadados) e os grava nas páginas
 correspondentes do Notion, escrevendo apenas o que de fato mudou (detecção de delta).
 
-Também permite SINCRONIZAR: adicionar ao Notion filmes que estão no CSV mas ainda
-não foram cadastrados — perguntando, um a um, se você deseja incluí-los.
+Também SINCRONIZA a base com a sua lista do IMDb (PASSO 1):
+- religa ao novo código as páginas cujo ID o IMDb trocou (sem criar duplicata);
+- oferece mover para a lixeira do Notion os filmes que você tirou da lista;
+- oferece adicionar os filmes que estão no CSV mas ainda não foram cadastrados.
 
 A "mecânica" do laço fica em core/runner.py; aqui ficam só as regras de filmes.
 Para uma fonte alternativa (sem CSV), use o script de backup: atualizar_filmes_tmdb.py.
 """
 
-from core import cli, config, csv_loader, diff, log, notion, runner, status
+import sys
+
+from core import bypass, cli, config, csv_loader, diff, log, notion, runner, status
 from core.bypass import BYPASS_FILMES
 
 # As correções manuais (bypass) ficam centralizadas em core/bypass.py.
+
+COLUNA_TITULO = "Título do Filme"
 
 
 def _para_numero(valor, conversor):
@@ -99,7 +105,8 @@ def construir_processador(client: notion.NotionClient, csv_db: dict, modo: str):
     def processar_item(imdb_id: str, page: dict) -> tuple:
         dados = csv_db.get(imdb_id)
         if not dados:
-            return runner.FALHA, "ausente no CSV local"
+            # Saiu da sua lista e você preferiu não remover (ou a trava barrou): não é erro.
+            return runner.IGNORADO, "fora da lista do IMDb"
 
         props = page.get("properties", {})
         propriedades = {}
@@ -113,7 +120,7 @@ def construir_processador(client: notion.NotionClient, csv_db: dict, modo: str):
             diff.comparar_numero(mudancas, "Ano", vals["ano"], notion.ler_numero(props, "Ano"))
             diff.comparar_numero(mudancas, "Duração", vals["duracao"], notion.ler_numero(props, "Duração"))
             if modo == "COMPLETA":
-                diff.comparar_texto(mudancas, "Título", vals["titulo"], notion.ler_titulo(props, "Título do Filme"))
+                diff.comparar_texto(mudancas, "Título", vals["titulo"], notion.ler_titulo(props, COLUNA_TITULO))
                 diff.comparar_texto(mudancas, "Título Orig.", vals["titulo_original"], notion.ler_rich_text(props, "Título Original"))
                 diff.comparar_conjunto(mudancas, "Gêneros", vals["generos"], notion.ler_multi_select(props, "Gêneros"))
                 diff.comparar_conjunto(mudancas, "Diretores", vals["diretores"], notion.ler_multi_select(props, "Diretores"))
@@ -130,7 +137,7 @@ def construir_processador(client: notion.NotionClient, csv_db: dict, modo: str):
 
         if client.atualizar_pagina(page["id"], propriedades):
             return runner.SUCESSO, mudancas
-        return runner.FALHA, "erro de escrita na API do Notion"
+        return runner.FALHA, f"erro de escrita na API do Notion: {client.ultimo_erro}"
 
     return processar_item
 
@@ -150,26 +157,36 @@ def construir_criador(client: notion.NotionClient, csv_db: dict, icone: dict = N
         # Item novo não tem status anterior: decide só pela presença de nota.
         propriedades["Status"] = {"status": {"name": _status_desejado(dados, None)}}
 
-        if client.criar_pagina(propriedades, icone):
-            return runner.SUCESSO, None
-        return runner.FALHA, "erro ao criar a página no Notion"
+        pagina = client.criar_pagina(propriedades, icone)
+        if pagina:
+            return runner.SUCESSO, pagina
+        return runner.FALHA, f"erro ao criar a página no Notion: {client.ultimo_erro}"
 
     return criar_item
 
 
-def _sincronizar(client: notion.NotionClient, csv_db: dict, passo: int) -> tuple:
+def _sincronizar(client: notion.NotionClient, csv_db: dict, passo: int, caminho_csv: str) -> runner.Sincronizacao:
     """
-    PASSO de sincronização: descobre os filmes do CSV que faltam no Notion e, se
-    houver, oferece adicioná-los antes de seguir para a atualização.
+    PASSO de sincronização com a sua lista do IMDb, numa única leitura da base:
 
-    Faz uma única varredura da base (IDs + total + ícone) e devolve
-    (total, adicionados_log, falhas): o total de itens na base (reaproveitado pela
-    atualização), a lista dos filmes adicionados e as falhas da adição (para o log).
+    1. religa as páginas cujo ID do IMDb mudou e oferece mover para a lixeira os
+       filmes que saíram da lista (ver core/reconciliacao.py);
+    2. descobre os filmes do CSV que faltam no Notion e, se houver, oferece
+       adicioná-los.
+
+    Devolve a base já atualizada em memória (para a atualização seguinte não
+    precisar relê-la) e os registros do que foi feito.
     """
-    print(f"\n[PASSO {passo}] Itens novos do CSV (ainda não cadastrados no Notion)")
+    print(f"\n[PASSO {passo}] Sincronizar com a sua lista do IMDb (novos, removidos e trocas de ID)")
     print("⏳ Mapeando a base do Notion...")
-    ids_notion, total, icone = client.mapear_base()
+    base = client.carregar_base()
 
+    sinc = runner.reconciliar_lista(
+        client, base, csv_db, csv_loader.eh_filme, csv_loader.identidade,
+        coluna_titulo=COLUNA_TITULO, coluna_ano="Ano", prefixo="filmes", fonte_descricao=caminho_csv,
+    )
+
+    ids_notion = {notion.extrair_imdb_id(p) for p in sinc.paginas}
     candidatos = []
     for imdb_id, row in csv_db.items():
         if imdb_id in ids_notion or not csv_loader.eh_filme(row):
@@ -182,30 +199,39 @@ def _sincronizar(client: notion.NotionClient, csv_db: dict, passo: int) -> tuple
 
     if not candidatos:
         print("✔️  Nenhum filme novo. Seguindo para a atualização.")
-        return total, [], []
+        return sinc
 
-    print(f"🆕 Encontrei {len(candidatos)} filme(s) novo(s) no CSV.")
+    print(f"\n🆕 Encontrei {len(candidatos)} filme(s) novo(s) no CSV.")
     if not cli.confirmar("Deseja revisá-los para adicionar agora?"):
         print("Pulando a adição. Seguindo para a atualização.")
-        return total, [], []
+        return sinc
 
     # O ícone (já obtido na varredura) padroniza o visual dos filmes novos.
-    criar_item = construir_criador(client, csv_db, icone)
-    adicionados_log, ignorados, sync_falhas = runner.sincronizar_novos(criar_item, candidatos)
+    criar_item = construir_criador(client, csv_db, base.icone)
+    adicionados_log, ignorados, sync_falhas, criadas = runner.sincronizar_novos(criar_item, candidatos)
     cli.imprimir_relatorio_sincronizacao(len(adicionados_log), ignorados, sync_falhas)
-    # Os recém-adicionados também serão percorridos na atualização.
-    return total + len(adicionados_log), adicionados_log, sync_falhas
+    # Os recém-adicionados também entram na atualização (sem reler a base).
+    sinc.paginas.extend(criadas)
+    sinc.adicionados_log.extend(adicionados_log)
+    sinc.falhas_log.extend(sync_falhas)
+    return sinc
 
 
 def main() -> None:
     config.validar_credenciais("NOTION_TOKEN", "NOTION_DB_MOVIES")
 
     cli.exibir_cabecalho("🎬 ATUALIZAÇÃO DE FILMES - NOTION via CSV do IMDb")
-    csv_db = csv_loader.carregar_csv(csv_loader.descobrir_arquivo_csv())
+    bypass.avisar_problemas(BYPASS_FILMES, bypass.CHAVES_FILMES, "filmes")
+    caminho_csv = csv_loader.descobrir_arquivo_csv()
+    csv_db = csv_loader.carregar_csv(caminho_csv)
     client = notion.NotionClient(config.NOTION_DB_MOVIES)
 
-    # PASSO 1: oferecer a adição de itens novos do CSV.
-    total_base, adicionados_log, sync_falhas = _sincronizar(client, csv_db, passo=1)
+    # PASSO 1: sincronizar com a lista (trocas de ID, removidos e novos).
+    try:
+        sinc = _sincronizar(client, csv_db, passo=1, caminho_csv=caminho_csv)
+    except notion.NotionErro as erro:
+        print(f"❌ ERRO: {erro}")
+        sys.exit(1)
 
     # PASSO 2 e 3: tipo de atualização e como processar a fila.
     modo, pausar, tamanho_bloco, lista_ids = cli.menu_interativo(
@@ -216,20 +242,24 @@ def main() -> None:
         passo_inicial=2,
     )
 
-    # Atualizar itens já existentes (reaproveita o total já contado no PASSO 1).
+    # Atualizar itens já existentes (reaproveita a base lida no PASSO 1).
     processar_item = construir_processador(client, csv_db, modo)
-
-    sucessos, inalterados, sucessos_log, falhas = runner.processar_base(
+    res = runner.processar_base(
         client, processar_item,
         pausar=pausar, tamanho_bloco=tamanho_bloco, lista_ids=lista_ids,
-        nome_entidade="Filme", coluna_titulo="Título do Filme", total=total_base,
+        nome_entidade="Filme", coluna_titulo=COLUNA_TITULO, paginas=sinc.paginas,
     )
 
-    # O log da execução reúne adicionados (PASSO 1) + atualizados + todas as falhas.
+    # O log da execução reúne tudo: PASSO 1 (adicionados, religados, removidos) + atualização.
     caminho_log = log.salvar_execucao(
-        f"Atualização de FILMES (CSV) — modo {modo}", sucessos_log, sync_falhas + falhas,
-        prefixo="filmes", adicionados_log=adicionados_log)
-    cli.imprimir_relatorio(sucessos, inalterados, sucessos_log, falhas, caminho_log)
+        f"Atualização de FILMES (CSV) — modo {modo}", res.sucessos_log, sinc.falhas_log + res.falhas_log,
+        prefixo="filmes", adicionados_log=sinc.adicionados_log,
+        religados_log=sinc.religados_log, removidos_log=sinc.removidos_log,
+        ignorados_log=res.ignorados_log, inalterados=res.inalterados,
+        fonte=caminho_csv, interrompido=res.interrompido)
+    cli.imprimir_relatorio(res.sucessos, res.inalterados, res.sucessos_log, res.falhas_log, caminho_log,
+                           ignorados=res.ignorados_log, interrompido=res.interrompido)
+    sys.exit(runner.codigo_de_saida(res, sinc))
 
 
 if __name__ == "__main__":

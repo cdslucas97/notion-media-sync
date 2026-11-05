@@ -22,7 +22,12 @@ Para "Gêneros" e "Diretores", informe uma string separada por vírgulas (ex.:
 
 Modelo:
     "tt1234567": {"IMDb": 9.5, "Gêneros": "Ação, Comédia"},
+
+Os scripts conferem este arquivo ao iniciar e avisam se houver coluna com nome
+errado ou valor do tipo errado.
 """
+
+import re
 
 # ----------------------------------------------------------------------
 # FILMES — usado por atualizar_filmes_csv.py E por atualizar_filmes_tmdb.py.
@@ -71,3 +76,40 @@ BYPASS_SERIES = {
     "tt11170862": {"Ano de Fim": 2020},  # Cosmos: Mundos Possíveis
     "tt2802850": {"Ano de Fim": 2024},   # Fargo
 }
+
+
+# ----------------------------------------------------------------------
+# Validação (chamada no início dos scripts): um erro de digitação aqui não pode ser
+# ignorado em silêncio (coluna com nome errado) nem derrubar a execução no meio
+# (tipo errado). Não precisa editar nada abaixo.
+# ----------------------------------------------------------------------
+CHAVES_FILMES = {"IMDb", "Ano", "Duração", "Título do Filme", "Título Original", "Gêneros", "Diretores"}
+CHAVES_SERIES = {"IMDb", "Categoria", "Temporadas", "Episódios", "Ano de Início", "Ano de Fim",
+                 "Título da Série", "Título Original", "Gêneros"}
+_NUMERICAS = {"IMDb", "Ano", "Duração", "Temporadas", "Episódios", "Ano de Início", "Ano de Fim"}
+
+
+def problemas(bypass: dict, chaves_validas: set) -> list:
+    """Lista, em texto, as entradas do bypass que não seriam aplicadas como esperado."""
+    achados = []
+    for imdb_id, regras in bypass.items():
+        if not re.fullmatch(r"tt\d+", str(imdb_id)):
+            achados.append(f"'{imdb_id}': o código deve ter o formato tt1234567")
+        if not isinstance(regras, dict):
+            achados.append(f"{imdb_id}: as correções devem ser um dicionário {{coluna: valor}}")
+            continue
+        for chave, valor in regras.items():
+            if chave not in chaves_validas:
+                achados.append(f"{imdb_id}: a coluna '{chave}' não existe nesta base (será ignorada)")
+            elif chave in _NUMERICAS:
+                if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+                    achados.append(f"{imdb_id}: '{chave}' precisa ser um número (veio {valor!r})")
+            elif not isinstance(valor, str):
+                achados.append(f"{imdb_id}: '{chave}' precisa ser texto (veio {valor!r})")
+    return achados
+
+
+def avisar_problemas(bypass: dict, chaves_validas: set, nome: str) -> None:
+    """Imprime um aviso para cada problema encontrado no bypass (não interrompe nada)."""
+    for texto in problemas(bypass, chaves_validas):
+        print(f"⚠️  Bypass de {nome}: {texto}")

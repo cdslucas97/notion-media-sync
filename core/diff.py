@@ -29,6 +29,12 @@ def comparar_texto(mudancas: list, rotulo: str, novo, atual) -> None:
 
 
 def comparar_conjunto(mudancas: list, rotulo: str, novo, atual) -> None:
-    """Registra a mudança de um multi-select (ignora a ordem). `novo`=lista, `atual`=set."""
-    if set(novo) != set(atual):
+    """
+    Registra a mudança de um multi-select (ignora a ordem). `novo`=lista, `atual`=set.
+
+    Também ignora maiúsculas/minúsculas: o Notion reaproveita a opção já existente
+    com outra caixa, então 'Ficção Científica' × 'Ficção científica' não é mudança —
+    sem isso, a mesma escrita se repetiria em toda execução.
+    """
+    if {n.casefold() for n in novo} != {a.casefold() for a in atual}:
         mudancas.append(f"{rotulo}: {_fmt(set(atual))} → {_fmt(set(novo))}")

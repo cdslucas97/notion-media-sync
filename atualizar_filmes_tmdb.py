@@ -13,9 +13,11 @@ nota oficial do IMDb — por isso o script via CSV é o preferido para a nota.
 Como nos demais scripts, grava no Notion apenas o que mudou (detecção de delta).
 """
 
-from core import cli, config, diff, log, notion, runner
+import sys
+
+from core import bypass, cli, config, diff, log, notion, runner
 from core.bypass import BYPASS_FILMES
-from core.tmdb import TMDBClient
+from core.tmdb import TMDBClient, TMDBIndisponivel
 
 # ----------------------------------------------------------------------
 # Padronização de gêneros (alinha os nomes do TMDB às tags do seu Notion)
@@ -32,7 +34,11 @@ def construir_processador(client: notion.NotionClient, tmdb: TMDBClient, modo: s
     """Cria a função que processa um único filme usando o TMDB como fonte."""
 
     def processar_item(imdb_id: str, page: dict) -> tuple:
-        dados = tmdb.buscar_filme(imdb_id)
+        try:
+            dados = tmdb.buscar_filme(imdb_id)
+        except TMDBIndisponivel as erro:
+            # Falha temporária: melhor não gravar nada do que gravar pela metade.
+            return runner.FALHA, f"TMDB indisponível ({erro})"
         if not dados:
             return runner.FALHA, "não localizado no TMDB"
 
@@ -98,7 +104,7 @@ def construir_processador(client: notion.NotionClient, tmdb: TMDBClient, modo: s
 
         if client.atualizar_pagina(page["id"], propriedades):
             return runner.SUCESSO, mudancas
-        return runner.FALHA, "erro de escrita na API do Notion"
+        return runner.FALHA, f"erro de escrita na API do Notion: {client.ultimo_erro}"
 
     return processar_item
 
@@ -107,6 +113,7 @@ def main() -> None:
     config.validar_credenciais("NOTION_TOKEN", "NOTION_DB_MOVIES", "TMDB_API_KEY")
 
     cli.exibir_cabecalho("🎬 ATUALIZAÇÃO DE FILMES - NOTION via TMDB (BACKUP)")
+    bypass.avisar_problemas(BYPASS_FILMES, bypass.CHAVES_FILMES, "filmes")
 
     # Este script não usa CSV: não há como adicionar itens novos (sincronizar) nem
     # determinar o Status (sem a nota do IMDb). Por isso não há PASSO de sincronização
@@ -124,15 +131,19 @@ def main() -> None:
     tmdb.verificar_chave()
     processar_item = construir_processador(client, tmdb, modo)
 
-    sucessos, inalterados, sucessos_log, falhas = runner.processar_base(
+    res = runner.processar_base(
         client, processar_item,
         pausar=pausar, tamanho_bloco=tamanho_bloco, lista_ids=lista_ids,
         nome_entidade="Filme", coluna_titulo="Título do Filme",
     )
 
     caminho_log = log.salvar_execucao(
-        f"Atualização de FILMES (TMDB/backup) — modo {modo}", sucessos_log, falhas, prefixo="filmes_tmdb")
-    cli.imprimir_relatorio(sucessos, inalterados, sucessos_log, falhas, caminho_log)
+        f"Atualização de FILMES (TMDB/backup) — modo {modo}", res.sucessos_log, res.falhas_log,
+        prefixo="filmes_tmdb", inalterados=res.inalterados, fonte="API do TMDB",
+        interrompido=res.interrompido)
+    cli.imprimir_relatorio(res.sucessos, res.inalterados, res.sucessos_log, res.falhas_log, caminho_log,
+                           interrompido=res.interrompido)
+    sys.exit(runner.codigo_de_saida(res))
 
 
 if __name__ == "__main__":

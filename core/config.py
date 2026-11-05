@@ -12,8 +12,13 @@ import sys
 
 from dotenv import load_dotenv
 
+# Raiz do projeto (pasta acima de core/). Todos os caminhos locais (data/, logs/, .env)
+# partem daqui, para o script funcionar mesmo rodando de outra pasta (ex.: Agendador
+# de Tarefas do Windows).
+RAIZ_PROJETO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 # Lê o arquivo .env e injeta as variáveis no ambiente do processo.
-load_dotenv()
+load_dotenv(os.path.join(RAIZ_PROJETO, ".env"))
 
 # ----------------------------------------------------------------------
 # Credenciais e identificadores (lidos do .env)

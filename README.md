@@ -14,10 +14,13 @@ diretores, temporadas, episódios e mais — a partir do CSV exportado do
 
 1. Você mantém no Notion duas tabelas (uma de filmes, outra de séries). Cada linha
    tem o **link do IMDb** do título.
-2. Você exporta a sua lista do IMDb num arquivo **`.csv`** e salva na pasta do projeto.
+2. Você exporta a sua lista do IMDb num arquivo **`.csv`** (é só baixar: o script
+   traz o arquivo sozinho da pasta **Downloads** para a pasta do projeto).
 3. Você roda um script. Ele lê o CSV, encontra cada título no Notion (pelo link) e
    **preenche as colunas automaticamente**.
-4. Nas próximas vezes, ele atualiza **só o que mudou** — então é bem rápido.
+4. Nas próximas vezes, ele atualiza **só o que mudou** — então é bem rápido. E o que
+   você **tirou da lista** no IMDb sai do Notion também (vai para a lixeira, com
+   confirmação).
 
 A "fonte da verdade" dos dados é **sempre o CSV do IMDb**. O TMDB é usado só para
 informações que o IMDb não fornece (número de temporadas, episódios e o ano de
@@ -43,7 +46,7 @@ encerramento das séries).
 4. [Preencher o arquivo `.env`](#4-preencher-o-arquivo-env)
 5. [Exportar o CSV do IMDb](#5-exportar-o-csv-do-imdb)
 6. [Rodar os scripts](#6-rodar-os-scripts)
-7. [Adicionar itens novos do CSV](#-adicionar-itens-novos-do-csv-passo-1)
+7. [Sincronizar com a sua lista (novos, removidos, trocas de ID)](#-sincronizar-com-a-sua-lista-passo-1)
 8. [Status automático](#-status-automático-assistido--não-assistido)
 9. [Entendendo os scripts](#-entendendo-os-scripts)
 10. [Estrutura do projeto](#-estrutura-do-projeto)
@@ -245,25 +248,37 @@ O `.env` é onde ficam as suas chaves secretas. Há um modelo pronto (`.env.exam
 
 ## 5. Exportar o CSV do IMDb
 
-Os scripts de filmes e séries leem os dados de um arquivo `.csv` exportado do IMDb:
+Os scripts de filmes e séries leem os dados de um arquivo `.csv` exportado do IMDb.
+Use **sempre a mesma lista** (a que reúne tudo o que você acompanha — filmes e séries,
+avaliados ou não):
 
-1. Faça login no **https://www.imdb.com/**.
-2. Abra a lista que quer exportar — sua **Watchlist**, uma lista personalizada ou
-   **Your Ratings** (Suas Avaliações).
-3. Clique no menu **•••** (ou no botão **Export**) e escolha **Export**.
-4. O IMDb baixa um arquivo `.csv` (o nome costuma ser uma sequência aleatória, como
-   `ls012345678.csv`). **Salve esse arquivo na pasta `data/`** do projeto.
-5. Pode acumular vários exports ali — o script **usa sempre o mais recente**
-   (pela data do arquivo) e informa no início qual foi escolhido, por exemplo:
+1. Faça login no **https://www.imdb.com/** e abra a sua lista.
+2. Clique no menu **•••** e escolha **Exportar** (Export).
+3. O export é preparado em segundo plano. Quando ficar pronto, abra a página
+   **Seus exports** (Your exports) e clique para **baixar** o arquivo — o nome é uma
+   sequência aleatória, como `0f65bef4-37cd-4333-bde7-50d6c610825d.csv`.
+4. **Pronto.** Na próxima execução, o script **traz o arquivo sozinho da pasta
+   Downloads** para a pasta `data/` do projeto (se preferir, você mesmo pode salvá-lo
+   direto em `data/`):
    ```
-   ✔️  CSV mais recente detectado: 'data/ls012345678.csv' (modificado em 23/06/2026 21:14)
+   📥 Export da sua lista trazido da pasta Downloads: 0f65bef4-….csv → data/
+   ✔️  CSV mais recente detectado: 'data\0f65bef4-….csv' (modificado em 24/10/2026 19:38)
    ```
 
+> 🔎 **Como ele sabe que é a sua lista?** Só é trazido de Downloads um export de
+> **lista** do IMDb, mais novo que o último de `data/`, e que contenha pelo menos
+> metade dos títulos do export anterior. Um export de outra lista (ou o de
+> "Your Ratings") fica onde está e o script avisa. Para desligar a importação
+> automática, mude `IMPORTAR_DE_DOWNLOADS` para `False` em `core/csv_loader.py`.
+>
 > 💡 O mesmo CSV traz filmes **e** séries. Cada script aproveita só as linhas que lhe
 > interessam, então não é preciso separar.
 >
 > 🗂️ Manter o histórico na pasta `data/` é proposital: serve de backup e permite
 > reprocessar um estado anterior se precisar. Os arquivos não vão para o Git.
+>
+> 🛑 O script **confere o cabeçalho** do CSV antes de usar: se não for um export do
+> IMDb (ou faltar alguma coluna usada), ele para sem gravar nada no Notion.
 
 ---
 
@@ -279,11 +294,13 @@ python atualizar_filmes_tmdb.py    # Filmes via TMDB (backup — só se não tiv
 
 Os scripts seguem o **mesmo fluxo**, em três passos:
 
-**Passo 1 — Itens novos do CSV** (só nos scripts que usam CSV)
+**Passo 1 — Sincronizar com a sua lista** (só nos scripts que usam CSV)
 
-O script verifica se há filmes/séries no CSV que ainda não estão no Notion. Se houver,
-ele pergunta se você quer adicioná-los (ver [Adicionar itens novos](#-adicionar-itens-novos-do-csv-passo-1)).
-Se não houver — ou após adicioná-los — segue direto para os próximos passos.
+O script compara o CSV com o Notion e cuida das diferenças de **lista** (ver
+[Sincronizar com a sua lista](#-sincronizar-com-a-sua-lista-passo-1)):
+religa as páginas cujo código o IMDb trocou, oferece mandar para a lixeira o que você
+**tirou** da lista e oferece adicionar o que você **incluiu**. Sem diferenças, segue
+direto para os próximos passos.
 
 **Passo 2 — Tipo de atualização** (dos itens já existentes)
 
@@ -305,11 +322,13 @@ Se não houver — ou após adicioná-los — segue direto para os próximos pas
 | **Lista específica** | Você digita só os códigos `tt…` que quer atualizar. |
 
 Ao final, aparece um **relatório**: quantos foram atualizados, quantos já estavam em
-dia (pulados), **a lista dos itens atualizados com o que mudou** (ex.: `Nota: 7.8 → 8.3`)
-e o detalhe das falhas. O registro **completo** de cada execução também é salvo em um
-arquivo na pasta `logs/` (ex.: `logs/filmes_2026-06-23_2145.txt`) — incluindo os itens
-**adicionados** (Passo 1) e os **atualizados** (Passos 2-3) — assim você não perde nada
-quando o terminal rola.
+dia (pulados), **a lista dos itens atualizados com o que mudou** (ex.: `Nota: 7.8 → 8.3`),
+avisos e o detalhe das falhas (com o código `tt…` de cada item). O registro **completo**
+de cada execução também é salvo em um arquivo na pasta `logs/` (ex.:
+`logs/filmes_2026-06-23_214500.txt`) — incluindo o CSV usado, os itens **adicionados**,
+**religados** e **removidos** (Passo 1) e os **atualizados** (Passos 2-3) — assim você
+não perde nada quando o terminal rola. Mesmo se a execução for interrompida no meio
+(queda de internet, `Ctrl+C`), o log do que já foi feito é salvo.
 
 > ⚡ **Por que a 2ª vez é tão mais rápida?** O script compara cada título com o que já
 > está no Notion e **só escreve o que mudou**. Numa base já sincronizada, quase tudo é
@@ -317,11 +336,54 @@ quando o terminal rola.
 
 ---
 
-## ➕ Adicionar itens novos do CSV (Passo 1)
+## 🔄 Sincronizar com a sua lista (Passo 1)
 
-Logo ao iniciar, o script compara o CSV com a sua base do Notion. Se encontrar filmes/
-séries que estão no CSV **mas ainda não existem no Notion**, ele avisa e pergunta se
-você quer adicioná-los — assim você não precisa cadastrar o nome e a URL à mão:
+Logo ao iniciar, o script compara o CSV com a sua base do Notion (numa única leitura)
+e trata, nesta ordem, três situações.
+
+### 🔁 Troca de ID no IMDb (automático)
+
+De vez em quando o IMDb **funde cadastros duplicados** e o código `tt…` de um título
+muda (caso real: *Batem à Porta* passou de `tt15679400` para `tt8272064`). Para o
+script, isso parecia "saiu um, entrou outro" — e criava uma duplicata, deixando órfã a
+página antiga com o `Status`/`Tag` que você tinha marcado à mão.
+
+Agora ele reconhece a troca (mesmo título — traduzido ou original — e mesmo ano, de
+forma inequívoca) e **religa a página antiga ao novo código**: só a `URL` muda, nada se
+perde. Se a duplicata já existir, a página **mais antiga** é a mantida e a cópia vai
+para a lixeira (com a sua confirmação, como abaixo). Casos ambíguos não são tocados:
+aparecem numa lista "❓ confira à mão".
+
+### 🗑️ Itens que você tirou da lista (com confirmação)
+
+O que está no Notion mas **não está mais na sua lista** do IMDb é mostrado e, se você
+confirmar, vai para a **lixeira do Notion** — de onde dá para restaurar. Antes, uma
+cópia completa de cada página é salva em `data/backup_remocoes/`.
+
+```
+🗑️  2 item(ns) saíram da sua lista do IMDb:
+   - O Pianista (2002) — Status: Não Assistido [tt0253474]
+   - A Lista de Schindler (1993) — Status: Não Assistido [tt0108052]
+Mover 2 página(s) para a lixeira do Notion? (S/N):
+```
+
+Travas contra um CSV errado (outra lista, export de "Your Ratings", arquivo incompleto):
+
+- **mais de 10** páginas de uma vez: é preciso digitar `ARQUIVAR` para confirmar;
+- **mais de 25% da base** de uma vez: nada é removido — o script avisa que o CSV parece
+  errado e segue só com a atualização.
+
+Se você responder **N**, nada sai do Notion; esses itens aparecem como "Ignorados (fora
+da lista)" no relatório, sem contar como falha.
+
+> Um título só "sai da lista" se não estiver no CSV em **nenhum** tipo: se o IMDb
+> reclassificar um filme como minissérie, por exemplo, ele não é removido.
+
+### ➕ Itens novos
+
+Se encontrar filmes/séries que estão no CSV **mas ainda não existem no Notion**, ele
+avisa e pergunta se você quer adicioná-los — assim você não precisa cadastrar o nome e
+a URL à mão:
 
 ```
 🆕 Encontrei 8 filme(s) novo(s) no CSV.
@@ -338,18 +400,23 @@ segue direto para a atualização (Passos 2 e 3).
   perguntar · **C** cancela o restante.
 - Os itens são criados **já preenchidos** (título, nota, gêneros, URL etc.) — você não
   precisa digitar nada.
-- O script de filmes só oferece filmes; o de séries, só séries.
+- O script de filmes só oferece filmes; o de séries, só séries. Títulos que não são
+  nem uma coisa nem outra (episódio avulso, jogo, podcast, clipe) ficam de fora, com
+  um aviso no início.
+- Uma série que o TMDB não conhece é criada mesmo assim, com os dados do CSV
+  (temporadas/episódios entram quando o TMDB passar a tê-la).
 - 🎨 Os novos itens **herdam o ícone** de uma página já existente na base, mantendo o
   visual padronizado (funciona com os "Ícones" embutidos do Notion). Se a base estiver
   vazia, o item nasce sem ícone e passa a herdá-lo nas próximas sincronizações.
 
 > 🛡️ **E os itens que eu não quero?** A confirmação item a item existe justamente
 > para isso: basta responder **N**. E se um título que você removeu do Notion ainda
-> aparece aqui, é porque ele continua na sua última exportação do IMDb — **remova-o da
-> sua lista no IMDb e exporte o CSV de novo**; aí ele deixa de ser oferecido.
+> aparece aqui, é porque ele continua na sua lista do IMDb — **remova-o da lista no
+> IMDb**; no próximo export ele deixa de ser oferecido.
 
-> ℹ️ A sincronização **não apaga** nada: ela só adiciona. Remoções continuam sendo
-> feitas por você, no IMDb (e refletidas no próximo export) e/ou diretamente no Notion.
+> ℹ️ **Resumo:** a sua lista do IMDb manda. Adicionou lá → é oferecido para entrar no
+> Notion; tirou de lá → é oferecido para ir para a lixeira do Notion; o IMDb trocou o
+> código → a página é religada sozinha.
 
 ---
 
@@ -406,22 +473,23 @@ O `Status` é atualizado no modo **COMPLETA** (junto com o resto) ou no modo **S
 ## 🗂️ Estrutura do projeto
 
 ```
-notion-imdb-sync/
+notion-media-sync/
 ├── core/                      # Lógica compartilhada (cada arquivo, uma função)
-│   ├── config.py             #   Credenciais do .env e validação
-│   ├── notion.py             #   Cliente da API do Notion (+ retry) e leitura de campos
+│   ├── config.py             #   Credenciais do .env, validação e raiz do projeto
+│   ├── notion.py             #   Cliente da API do Notion (+ retry), leitura de campos, lixeira
 │   ├── tmdb.py               #   Cliente da API do TMDB
-│   ├── csv_loader.py         #   Descoberta e leitura do CSV do IMDb
-│   ├── bypass.py             #   Correções manuais (sobrescrita de dados)
+│   ├── csv_loader.py         #   Descoberta (inclusive em Downloads), validação e leitura do CSV
+│   ├── reconciliacao.py      #   Itens que saíram da lista e trocas de ID do IMDb
+│   ├── bypass.py             #   Correções manuais (sobrescrita de dados) + validação
 │   ├── status.py             #   Regra do Status (assistido / não assistido)
 │   ├── diff.py               #   Registro das alterações (antigo → novo)
 │   ├── log.py                #   Gravação do log de cada execução
 │   ├── cli.py                #   Menu padronizado e relatório
-│   └── runner.py             #   Laço de processamento (paginação, delta, kill-switch)
+│   └── runner.py             #   Laço de processamento (delta, kill-switch, sincronização)
 ├── atualizar_filmes_csv.py    # Entrypoint: filmes via CSV (principal)
 ├── atualizar_filmes_tmdb.py   # Entrypoint: filmes via TMDB (backup)
 ├── atualizar_series.py        # Entrypoint: séries (CSV + TMDB)
-├── data/                      # Onde você salva os CSVs do IMDb (usa-se o mais recente)
+├── data/                      # CSVs do IMDb (usa-se o mais recente) e backup_remocoes/
 ├── logs/                      # Logs de cada execução (gerados automaticamente)
 ├── requirements.txt
 ├── .env.example               # Modelo de configuração (copie para .env)
@@ -435,13 +503,19 @@ notion-imdb-sync/
 | Mensagem / sintoma | Causa provável e solução |
 |---|---|
 | `ERRO DE CONFIGURAÇÃO: variáveis ausentes` | Alguma variável do `.env` está vazia. Reveja a [seção 4](#4-preencher-o-arquivo-env). |
-| `Nenhum arquivo .csv foi encontrado` | O export do IMDb não está na pasta `data/`. Veja a [seção 5](#5-exportar-o-csv-do-imdb). |
+| `Nenhum arquivo .csv foi encontrado` | O export do IMDb não está na pasta `data/` (nem em Downloads). Veja a [seção 5](#5-exportar-o-csv-do-imdb). |
+| `não parece um export de lista do IMDb` | O CSV mais recente não tem as colunas do IMDb. Exporte a lista de novo; nada foi gravado. |
+| `parece ser OUTRA lista do IMDb — não foi importado` | Há em Downloads um export de outra lista. Se for mesmo a sua (mudou muito de uma vez), mova-o à mão para `data/`. |
+| `TRAVA DE SEGURANÇA: N páginas sairiam de uma vez` | Muitos itens sumiram do CSV de uma vez — provável CSV errado ou incompleto. Nada foi removido; confira o export. |
+| `Ignorados (fora da lista)` | Itens que saíram da lista do IMDb e você preferiu não remover (ou a trava barrou). Não é falha. |
 | `não localizado no Notion` (lista específica) | O `tt…` não existe na base, **ou** a base não foi conectada à integração ([2.3](#23--conectar-a-integração-às-tabelas)). |
 | `URL inválida no Notion` | A linha não tem um link do IMDb válido na coluna `URL`. |
-| `não localizado no TMDB` | O título não existe no TMDB (raro) ou a `TMDB_API_KEY` está incorreta. |
-| Erro 401 / 404 / falha de escrita | Token errado, **ou** a base não foi compartilhada com a integração ([2.3](#23--conectar-a-integração-às-tabelas)). |
+| `não encontrada no TMDB` (aviso, séries) | O TMDB não conhece a série: o resto é atualizado pelo CSV e temporadas/episódios ficam como estão. Dá para fixá-los no [bypass](#-bypass-manual-correções-pontuais). |
+| `TMDB indisponível` | Falha temporária do TMDB: o item não foi alterado. Rode de novo mais tarde. |
+| Erro 401 / 404 / falha de escrita | Token errado, **ou** a base não foi compartilhada com a integração ([2.3](#23--conectar-a-integração-às-tabelas)). O motivo exato dado pelo Notion aparece entre parênteses. |
 | `python` não é reconhecido (Windows) | O Python não foi adicionado ao PATH. Reinstale marcando **"Add Python to PATH"**. |
 | Aborto após 10 falhas seguidas | Proteção automática. Confira credenciais e os nomes exatos das colunas ([2.2](#22--montar-as-tabelas-bases-de-dados)). |
+| Restaurar algo que foi para a lixeira | No Notion, abra **Lixeira** (Trash) e restaure a página. Há também uma cópia em `data/backup_remocoes/`. |
 
 ---
 
