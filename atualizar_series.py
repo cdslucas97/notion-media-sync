@@ -21,7 +21,7 @@ A "mecânica" do laço fica em core/runner.py; aqui ficam só as regras de séri
 import re
 import sys
 
-from core import bypass, cli, config, csv_loader, diff, log, notion, runner, status
+from core import bypass, cache_tmdb, cli, config, csv_loader, diff, imdb_dataset, log, notion, runner, status
 from core.bypass import BYPASS_SERIES
 from core.tmdb import TMDBClient, TMDBIndisponivel
 
@@ -98,7 +98,7 @@ def _status_desejado(dados: dict, status_atual) -> str:
     )
 
 
-def _extrair_serie(imdb_id: str, dados: dict, tmdb_data: dict | None) -> dict:
+def _extrair_serie(imdb_id: str, dados: dict, tmdb_data: dict | None) -> dict:  # tmdb_data = resumo do cache_tmdb
     """
     Combina CSV (fonte primária) e TMDB e aplica o bypass, devolvendo os valores já
     tratados. Usado tanto na atualização quanto na criação de páginas.
@@ -114,11 +114,13 @@ def _extrair_serie(imdb_id: str, dados: dict, tmdb_data: dict | None) -> dict:
         nota = float(dados.get(csv_loader.COL_RATING, 0)) or None
     except (ValueError, TypeError):
         nota = None
+    # Nota oficial do IMDb (datasets, mais recente) quando disponível; senão, a do CSV.
+    nota = imdb_dataset.nota(imdb_id) or nota
 
     categoria = _categoria(dados.get(csv_loader.COL_CATEGORY, ""))
 
-    temporadas = tmdb_data.get("number_of_seasons")
-    episodios = tmdb_data.get("number_of_episodes")
+    temporadas = tmdb_data.get("temporadas")
+    episodios = tmdb_data.get("episodios")
 
     # Ano de Início: CSV é a fonte primária; o TMDB só entra como fallback.
     ano_inicio = _ano_do_csv(dados.get(csv_loader.COL_YEAR, ""))
@@ -194,11 +196,12 @@ def _aviso_sem_tmdb(descricao: str, vals: dict) -> str | None:
 
 
 def construir_processador(client: notion.NotionClient, tmdb: TMDBClient,
-                          csv_db: dict, modo: str, avisos: list):
+                          csv_db: dict, modo: str, avisos: list, cache: cache_tmdb.CacheSeries):
     """
-    Cria a função que ATUALIZA uma série já existente: combina CSV e TMDB, compara
-    com o que já está no Notion e só grava quando há diferença (delta).
-    Observações que não são falha (ex.: série ausente do TMDB) vão para `avisos`.
+    Cria a função que ATUALIZA uma série já existente: combina CSV e TMDB (via cache,
+    ver core/cache_tmdb.py), compara com o que já está no Notion e só grava quando há
+    diferença (delta). Observações que não são falha (ex.: série ausente do TMDB) vão
+    para `avisos`.
     """
 
     def processar_item(imdb_id: str, page: dict) -> tuple:
@@ -215,13 +218,13 @@ def construir_processador(client: notion.NotionClient, tmdb: TMDBClient,
         # TMDB nem é consultado, pois só precisamos da nota (CSV) e do status atual.
         if modo in ("COMPLETA", "PARCIAL"):
             try:
-                tmdb_data = tmdb.buscar_serie(imdb_id)
+                tmdb_data = cache_tmdb.resumo_da_serie(tmdb, cache, imdb_id)
             except TMDBIndisponivel as erro:
                 # Falha temporária: melhor não gravar nada do que gravar pela metade.
                 return runner.FALHA, f"TMDB indisponível ({erro})"
 
             vals = _extrair_serie(imdb_id, dados, tmdb_data)
-            if tmdb_data is None:
+            if tmdb_data is None and not tmdb.desligado:
                 aviso = _aviso_sem_tmdb(notion.ler_titulo(props, COLUNA_TITULO) or imdb_id, vals)
                 if aviso:
                     avisos.append(aviso)
@@ -247,7 +250,7 @@ def construir_processador(client: notion.NotionClient, tmdb: TMDBClient,
         if not mudancas:
             return runner.INALTERADO, None
 
-        if client.atualizar_pagina(page["id"], propriedades):
+        if client.atualizar_pagina(page["id"], diff.filtrar_alterados(propriedades, props)):
             return runner.SUCESSO, mudancas
         return runner.FALHA, f"erro de escrita na API do Notion: {client.ultimo_erro}"
 
@@ -255,7 +258,7 @@ def construir_processador(client: notion.NotionClient, tmdb: TMDBClient,
 
 
 def construir_criador(client: notion.NotionClient, tmdb: TMDBClient, csv_db: dict,
-                      icone: dict = None, avisos: list = None):
+                      icone: dict = None, avisos: list = None, cache: cache_tmdb.CacheSeries = None):
     """
     Cria a função que ADICIONA uma série nova ao Notion (página completa + URL),
     usada na sincronização. A URL garante que execuções futuras casem com este item.
@@ -265,10 +268,11 @@ def construir_criador(client: notion.NotionClient, tmdb: TMDBClient, csv_db: dic
     com os dados do CSV; temporadas/episódios entram quando o TMDB passar a tê-los.
     """
     avisos = avisos if avisos is not None else []
+    cache = cache if cache is not None else cache_tmdb.CacheSeries()
 
     def criar_item(imdb_id: str, dados: dict) -> tuple:
         try:
-            tmdb_data = tmdb.buscar_serie(imdb_id)
+            tmdb_data = cache_tmdb.resumo_da_serie(tmdb, cache, imdb_id)
         except TMDBIndisponivel:
             tmdb_data = None
 
@@ -282,7 +286,7 @@ def construir_criador(client: notion.NotionClient, tmdb: TMDBClient, csv_db: dic
         pagina = client.criar_pagina(propriedades, icone)
         if not pagina:
             return runner.FALHA, f"erro ao criar a página no Notion: {client.ultimo_erro}"
-        if tmdb_data is None:
+        if tmdb_data is None and not tmdb.desligado:
             aviso = _aviso_sem_tmdb(vals["titulo"] or imdb_id, vals)
             if aviso:
                 avisos.append(aviso)
@@ -291,79 +295,35 @@ def construir_criador(client: notion.NotionClient, tmdb: TMDBClient, csv_db: dic
     return criar_item
 
 
-def _sincronizar(client: notion.NotionClient, tmdb: TMDBClient, csv_db: dict, passo: int,
-                 caminho_csv: str, avisos: list) -> runner.Sincronizacao:
-    """
-    PASSO de sincronização com a sua lista do IMDb, numa única leitura da base:
-
-    1. religa as páginas cujo ID do IMDb mudou e oferece mover para a lixeira as
-       séries que saíram da lista (ver core/reconciliacao.py);
-    2. descobre as séries do CSV que faltam no Notion e, se houver, oferece
-       adicioná-las.
-
-    Devolve a base já atualizada em memória (para a atualização seguinte não
-    precisar relê-la) e os registros do que foi feito.
-    """
-    print(f"\n[PASSO {passo}] Sincronizar com a sua lista do IMDb (novas, removidas e trocas de ID)")
-    print("⏳ Mapeando a base do Notion...")
-    base = client.carregar_base()
-
-    sinc = runner.reconciliar_lista(
-        client, base, csv_db, csv_loader.eh_serie, csv_loader.identidade,
-        coluna_titulo=COLUNA_TITULO, coluna_ano="Ano de Início", prefixo="series",
-        fonte_descricao=caminho_csv,
-    )
-
-    ids_notion = {notion.extrair_imdb_id(p) for p in sinc.paginas}
-    candidatos = []
-    for imdb_id, row in csv_db.items():
-        if imdb_id in ids_notion or not csv_loader.eh_serie(row):
-            continue
-        titulo = row.get(csv_loader.COL_TITLE, "").strip() or "(sem título)"
-        ano = row.get(csv_loader.COL_YEAR, "").strip()
-        tipo = row.get(csv_loader.COL_CATEGORY, "").strip()
-        candidatos.append((imdb_id, row, f"{titulo} ({ano}) — {tipo}"))
-    candidatos.sort(key=lambda c: c[2].lower())
-
-    if not candidatos:
-        print("✔️  Nenhuma série nova. Seguindo para a atualização.")
-        return sinc
-
-    print(f"\n🆕 Encontrei {len(candidatos)} série(s) nova(s) no CSV.")
-    if not cli.confirmar("Deseja revisá-las para adicionar agora?", chave_automatica="novos"):
-        print("Pulando a adição. Seguindo para a atualização.")
-        return sinc
-
-    # O ícone (já obtido na varredura) padroniza o visual das séries novas.
-    criar_item = construir_criador(client, tmdb, csv_db, base.icone, avisos)
-    adicionados_log, ignorados, sync_falhas, criadas = runner.sincronizar_novos(criar_item, candidatos)
-    cli.imprimir_relatorio_sincronizacao(len(adicionados_log), ignorados, sync_falhas)
-    # As recém-adicionadas também entram na atualização (sem reler a base).
-    sinc.paginas.extend(criadas)
-    sinc.adicionados_log.extend(adicionados_log)
-    sinc.falhas_log.extend(sync_falhas)
-    return sinc
-
-
 def main() -> None:
     config.validar_credenciais("NOTION_TOKEN", "NOTION_DB_SERIES", "TMDB_API_KEY")
 
     cli.exibir_cabecalho("📺 ATUALIZAÇÃO DE SÉRIES - NOTION (CSV do IMDb + TMDB)")
+    log.iniciar_diario("series", "Atualização de SÉRIES")
     bypass.avisar_problemas(BYPASS_SERIES, bypass.CHAVES_SERIES, "séries")
     caminho_csv = csv_loader.descobrir_arquivo_csv()
     csv_db = csv_loader.carregar_csv(caminho_csv)
+    imdb_dataset.carregar(csv_db.keys())  # nota oficial do IMDb (datasets), se disponível
     client = notion.NotionClient(config.NOTION_DB_SERIES)
     tmdb = TMDBClient(config.TMDB_API_KEY)
-    # Valida a chave do TMDB já no início: falha cedo e com mensagem clara, em vez de
-    # morrer no meio do laço (este script depende do TMDB para os dados das séries).
-    tmdb.verificar_chave()
-
+    cache = cache_tmdb.CacheSeries()
     avisos = []  # observações que não são falha (ex.: série sem dados no TMDB)
+    # Chave inválida encerra já; TMDB fora do ar não impede o resto da rodada.
+    if not tmdb.verificar_chave():
+        avisos.append("TMDB fora do ar nesta rodada: temporadas/episódios não foram atualizados")
 
-    # PASSO 1: sincronizar com a lista (trocas de ID, removidas e novas).
+    # PASSO 1: sincronizar com a lista (trocas de ID, removidas, voltaram, novas).
     try:
-        sinc = _sincronizar(client, tmdb, csv_db, passo=1, caminho_csv=caminho_csv, avisos=avisos)
+        sinc = runner.passo_sincronizacao(
+            client, csv_db, csv_loader.eh_serie,
+            lambda icone: construir_criador(client, tmdb, csv_db, icone, avisos, cache),
+            coluna_titulo=COLUNA_TITULO, coluna_ano="Ano de Início", prefixo="series",
+            fonte_descricao=caminho_csv,
+            textos={"titulo": "Sincronizar com a sua lista do IMDb (novas, removidas e trocas de ID)",
+                    "nenhum": "Nenhuma série nova.", "encontrei": "série(s) nova(s)",
+                    "revisar": "Deseja revisá-las para adicionar agora?"})
     except notion.NotionErro as erro:
+        cache.salvar()
         print(f"❌ ERRO: {erro}")
         sys.exit(1)
 
@@ -377,23 +337,15 @@ def main() -> None:
     )
 
     # Atualizar itens já existentes (reaproveita a base lida no PASSO 1).
-    processar_item = construir_processador(client, tmdb, csv_db, modo, avisos)
+    processar_item = construir_processador(client, tmdb, csv_db, modo, avisos, cache)
     res = runner.processar_base(
         client, processar_item,
         pausar=pausar, tamanho_bloco=tamanho_bloco, lista_ids=lista_ids,
         nome_entidade="Série", coluna_titulo=COLUNA_TITULO, paginas=sinc.paginas,
     )
-
-    # O log da execução reúne tudo: PASSO 1 (adicionadas, religadas, removidas) + atualização.
-    caminho_log = log.salvar_execucao(
-        f"Atualização de SÉRIES — modo {modo}", res.sucessos_log, sinc.falhas_log + res.falhas_log,
-        prefixo="series", adicionados_log=sinc.adicionados_log,
-        religados_log=sinc.religados_log, removidos_log=sinc.removidos_log,
-        ignorados_log=res.ignorados_log, avisos_log=avisos, inalterados=res.inalterados,
-        fonte=caminho_csv, interrompido=res.interrompido)
-    cli.imprimir_relatorio(res.sucessos, res.inalterados, res.sucessos_log, res.falhas_log, caminho_log,
-                           ignorados=res.ignorados_log, avisos=avisos, interrompido=res.interrompido)
-    sys.exit(runner.codigo_de_saida(res, sinc))
+    cache.salvar()
+    runner.concluir(f"Atualização de SÉRIES — modo {modo}", "series", "Séries", res, sinc,
+                    avisos, caminho_csv)
 
 
 if __name__ == "__main__":

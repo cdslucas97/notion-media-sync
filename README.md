@@ -22,9 +22,10 @@ diretores, temporadas, episódios e mais — a partir do CSV exportado do
    você **tirou da lista** no IMDb sai do Notion também (vai para a lixeira, com
    confirmação).
 
-A "fonte da verdade" dos dados é **sempre o CSV do IMDb**. O TMDB é usado só para
-informações que o IMDb não fornece (número de temporadas, episódios e o ano de
-encerramento das séries).
+A "fonte da verdade" dos dados é **sempre a sua lista do IMDb** (o CSV exportado). A
+**nota** vem dos arquivos públicos oficiais do IMDb (atualizados toda semana, mesmo
+sem export novo), e o TMDB entra só para o que o IMDb não fornece (temporadas e
+episódios já exibidos e o ano de encerramento das séries).
 
 ---
 
@@ -33,7 +34,7 @@ encerramento das séries).
 - [ ] **Python 3.10 ou superior** instalado ([download](https://www.python.org/downloads/) —
       no Windows, marque a opção **"Add Python to PATH"** durante a instalação).
 - [ ] Uma conta no **Notion**.
-- [ ] Uma conta no **TMDB** (gratuita) — usada pelas séries e pelo script de backup.
+- [ ] Uma conta no **TMDB** (gratuita) — usada pelas séries.
 - [ ] Cerca de **15 minutos** para a configuração inicial (só na primeira vez).
 
 ---
@@ -177,7 +178,9 @@ Como o script decide o `Status` está explicado na seção
 - 💡 **A coluna `URL` é a chave de tudo.** Ela deve conter o link do título no IMDb,
   por exemplo `https://www.imdb.com/title/tt0903747/`. O script lê o código `tt…`
   desse link para casar a linha do Notion com a linha do CSV. **Sem o link, a linha é
-  ignorada.** É a única coluna que você preenche manualmente; o resto o script preenche.
+  ignorada.** Você não precisa preencher nada: os itens entram pela sua lista do IMDb.
+  ⚠️ Não crie linhas à mão no Notion — um título que não está na sua lista do IMDb é
+  tratado como "saiu da lista" e oferecido para a lixeira. Adicione-o na lista do IMDb.
 - 🏷️ **Select e Multi-select:** você **não** precisa criar as opções (tags) à mão.
   O script cria automaticamente as tags de `Gêneros`, `Diretores` e `Categoria`
   conforme vai escrevendo.
@@ -289,7 +292,6 @@ Com o ambiente ativo (lembra do `(.venv)`?), o `.env` preenchido e o CSV na past
 ```bash
 python atualizar_filmes_csv.py     # Filmes (principal)
 python atualizar_series.py         # Séries
-python atualizar_filmes_tmdb.py    # Filmes via TMDB (backup — só se não tiver o CSV)
 ```
 
 ### ⚡ Atalho: tudo de uma vez, sem perguntas
@@ -297,13 +299,16 @@ python atualizar_filmes_tmdb.py    # Filmes via TMDB (backup — só se não tiv
 ```bash
 python sincronizar.py                     # filmes + séries, sem nenhuma pergunta
 python sincronizar.py --remocoes manter   # idem, mas nunca manda nada para a lixeira
-python sincronizar.py --sempre            # roda mesmo sem export novo
+python sincronizar.py --sempre            # roda tudo mesmo sem nada novo
 ```
 
 Ele traz o export novo da pasta Downloads, adiciona os itens novos, religa trocas de
 ID, manda para a lixeira o que saiu da lista (**até 10 por vez** — acima disso nada é
-removido e o log pede que você rode à mão) e atualiza tudo no modo COMPLETA. Se o
-export mais recente já foi sincronizado, encerra na hora, sem chamar nenhuma API.
+removido e o log pede que você rode à mão) e atualiza tudo no modo COMPLETA. Ele só
+roda o que precisa: export novo ou notas do IMDb atualizadas → filmes e séries;
+alguma série com dados do TMDB vencidos → só séries; nada disso → encerra na hora, sem
+chamar o Notion. Ao fim, mostra uma **notificação do Windows** com o resumo (só quando
+algo mudou ou precisa da sua atenção — inclusive quando seu export tem mais de 14 dias).
 Cada script também aceita `--nao-assistido` (com `--atualizacao`, `--novos`,
 `--remocoes`); sem flags, o menu interativo continua igual.
 
@@ -332,9 +337,6 @@ direto para os próximos passos.
 | **COMPLETA** | Tudo: títulos, gêneros, diretores, números **e o `Status`**. |
 | **PARCIAL** | Só os campos numéricos (nota, ano, duração / temporadas, episódios, anos). |
 | **STATUS** | **Apenas a coluna `Status`** (ver [Status automático](#-status-automático-assistido--não-assistido)). |
-
-> A opção **STATUS** não aparece no script de backup TMDB (ele não tem acesso à sua
-> nota do IMDb, que é o que define o status).
 
 **Passo 3 — Como processar a fila**
 
@@ -381,7 +383,9 @@ aparecem numa lista "❓ confira à mão".
 
 O que está no Notion mas **não está mais na sua lista** do IMDb é mostrado e, se você
 confirmar, vai para a **lixeira do Notion** — de onde dá para restaurar. Antes, uma
-cópia completa de cada página é salva em `data/backup_remocoes/`.
+cópia das propriedades de cada página (título, notas, `Status`, `Tag`…) é salva em
+`data/backup_remocoes/`. Se depois você **colocar o título de volta** na lista, a página
+é **restaurada da lixeira** com tudo o que tinha, em vez de ser criada de novo.
 
 ```
 🗑️  2 item(ns) saíram da sua lista do IMDb:
@@ -483,13 +487,30 @@ O `Status` é atualizado no modo **COMPLETA** (junto com o resto) ou no modo **S
 
 | Script | Para quê | Fonte dos dados |
 |---|---|---|
-| **`atualizar_filmes_csv.py`** | Filmes (principal) | CSV do IMDb |
-| **`atualizar_filmes_tmdb.py`** | Filmes (backup, quando não há CSV) | API do TMDB |
-| **`atualizar_series.py`** | Séries | CSV do IMDb **+** API do TMDB |
+| **`sincronizar.py`** | Filmes **e** séries, sem perguntas (é o que o agendamento roda) | os dois abaixo |
+| **`atualizar_filmes_csv.py`** | Filmes (com menu) | CSV do IMDb + notas oficiais do IMDb |
+| **`atualizar_series.py`** | Séries (com menu) | CSV do IMDb + notas oficiais do IMDb + TMDB |
 
-> **Por que dois scripts de filmes?** O `..._csv.py` é o preferido: usa a nota oficial
-> do IMDb e não depende de nenhuma API. O `..._tmdb.py` é só um _backup_ para quando
-> você não tem o CSV — e usa a nota do **TMDB**, que difere um pouco da do IMDb.
+**De onde vem cada dado**
+
+- **Lista, títulos, gêneros, diretores, ano, duração, sua nota (→ Status):** o CSV do IMDb.
+- **Nota do IMDb:** o arquivo público `title.ratings` dos *IMDb Non-Commercial Datasets*
+  (≈9 MB, baixado no máximo 1 vez por semana para `data/imdb/`). Sem internet ou sem o
+  arquivo, vale a nota do CSV.
+- **Temporadas, episódios, ano de fim (séries):** o TMDB — contando só o que **já foi ao
+  ar** (temporada anunciada não conta mais). Cada série guarda o código do TMDB e os dados
+  em `data/cache_tmdb.json` e só é consultada de novo quando vence: semanalmente se está
+  em exibição, a cada 90 dias se já acabou. Apagar esse arquivo força uma reconsulta geral.
+
+**Arquivos locais (todos fora do Git)**
+
+| Pasta / arquivo | O que guarda |
+|---|---|
+| `data/*.csv` | Seus exports do IMDb (ficam os 30 mais recentes) |
+| `data/backup_notion/` | Cópia da base do Notion lida em cada execução (as 10 últimas de cada base) |
+| `data/backup_remocoes/` | Cópia das páginas mandadas para a lixeira (nunca apagadas — servem para restaurar) |
+| `data/cache_tmdb.json` · `data/imdb/` | Cache do TMDB e notas oficiais do IMDb |
+| `logs/` | Um log por execução (ficam os 100 mais recentes de cada tipo). Um arquivo `…_EM_ANDAMENTO.txt` que sobrar indica uma execução encerrada à força — ele lista o que já tinha sido gravado. |
 
 ---
 
@@ -500,19 +521,22 @@ notion-media-sync/
 ├── core/                      # Lógica compartilhada (cada arquivo, uma função)
 │   ├── config.py             #   Credenciais do .env, validação e raiz do projeto
 │   ├── notion.py             #   Cliente da API do Notion (+ retry), leitura de campos, lixeira
-│   ├── tmdb.py               #   Cliente da API do TMDB
+│   ├── tmdb.py               #   Cliente da API do TMDB (temporadas/episódios já exibidos)
+│   ├── cache_tmdb.py         #   Cache local do TMDB por série
+│   ├── imdb_dataset.py       #   Notas oficiais do IMDb (datasets públicos)
 │   ├── csv_loader.py         #   Descoberta (inclusive em Downloads), validação e leitura do CSV
-│   ├── reconciliacao.py      #   Itens que saíram da lista e trocas de ID do IMDb
+│   ├── reconciliacao.py      #   Itens que saíram da lista, trocas de ID, restaurar da lixeira
 │   ├── bypass.py             #   Correções manuais (sobrescrita de dados) + validação
 │   ├── status.py             #   Regra do Status (assistido / não assistido)
 │   ├── diff.py               #   Registro das alterações (antigo → novo)
-│   ├── log.py                #   Gravação do log de cada execução
-│   ├── cli.py                #   Menu padronizado e relatório
-│   └── runner.py             #   Laço de processamento (delta, kill-switch, sincronização)
-├── atualizar_filmes_csv.py    # Entrypoint: filmes via CSV (principal)
-├── atualizar_filmes_tmdb.py   # Entrypoint: filmes via TMDB (backup)
-├── atualizar_series.py        # Entrypoint: séries (CSV + TMDB)
-├── data/                      # CSVs do IMDb (usa-se o mais recente) e backup_remocoes/
+│   ├── log.py                #   Log de cada execução (+ diário em andamento)
+│   ├── manutencao.py         #   Backup local da base e limpeza de arquivos antigos
+│   ├── cli.py                #   Menu padronizado, modo sem perguntas e relatório
+│   └── runner.py             #   Laço de processamento e PASSO 1 (comum a filmes e séries)
+├── sincronizar.py             # Comando único, sem perguntas (agendamento)
+├── atualizar_filmes_csv.py    # Entrypoint: filmes
+├── atualizar_series.py        # Entrypoint: séries
+├── data/                      # Exports, backups e caches (ver tabela acima)
 ├── logs/                      # Logs de cada execução (gerados automaticamente)
 ├── requirements.txt
 ├── .env.example               # Modelo de configuração (copie para .env)
@@ -561,8 +585,8 @@ BYPASS_SERIES = {
 
 - A chave externa é o **código IMDb** (ex.: `tt0381061`); as chaves internas são os
   **nomes das colunas** do Notion. O valor informado sobrescreve o que veio da fonte.
-- `BYPASS_FILMES` vale para **os dois** scripts de filmes (principal e backup), já que
-  ambos escrevem na mesma base. `BYPASS_SERIES` vale para as séries.
+- `BYPASS_FILMES` vale para a base de filmes; `BYPASS_SERIES`, para a de séries.
+  Elas valem mais que qualquer fonte (CSV, notas do IMDb, TMDB).
 - Use em cada dicionário apenas as colunas daquela tabela — o próprio `core/bypass.py`
   lista as chaves válidas de cada um. Para `Gêneros`/`Diretores`, informe uma string
   separada por vírgulas (ex.: `"Ação, Comédia"`).

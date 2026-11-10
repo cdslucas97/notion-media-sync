@@ -30,8 +30,8 @@ errado ou valor do tipo errado.
 import re
 
 # ----------------------------------------------------------------------
-# FILMES — usado por atualizar_filmes_csv.py E por atualizar_filmes_tmdb.py.
-# (Os dois escrevem na MESMA base de filmes do Notion, então compartilham os bypasses.)
+# FILMES — usado por atualizar_filmes_csv.py.
+# (Vale para a base de filmes inteira: adições e atualizações.)
 # ----------------------------------------------------------------------
 #
 # ESQUELETO COMPLETO (copie, descomente e ajuste; remova as colunas que não usar):

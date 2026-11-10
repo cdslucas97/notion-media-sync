@@ -204,6 +204,14 @@ class NotionClient:
         """
         return self._escrever("PATCH", f"{API_BASE}/pages/{page_id}", {"in_trash": True}) is not None
 
+    def restaurar_pagina(self, page_id: str) -> dict | None:
+        """
+        Tira a página da LIXEIRA (quando o título volta para a sua lista), com tudo o
+        que ela tinha — Status, Tag, notas. Devolve a página ou None (ex.: a lixeira já
+        foi esvaziada; aí o item é criado de novo).
+        """
+        return self._escrever("PATCH", f"{API_BASE}/pages/{page_id}", {"in_trash": False})
+
     def criar_pagina(self, propriedades: dict, icone: dict = None) -> dict | None:
         """
         Cria uma nova página (linha) na base, com as propriedades informadas.

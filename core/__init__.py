@@ -15,7 +15,7 @@ Cada módulo tem uma responsabilidade única e bem definida:
 - runner.py      Orquestra o laço de processamento (paginação, delta, kill-switch).
 
 Os scripts na raiz do projeto (atualizar_filmes_csv.py, atualizar_series.py,
-atualizar_filmes_tmdb.py) são apenas "entrypoints" curtos que combinam estas peças.
+sincronizar.py) são apenas "entrypoints" curtos que combinam estas peças.
 """
 
 import sys as _sys

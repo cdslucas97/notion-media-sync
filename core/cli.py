@@ -201,7 +201,7 @@ MAX_LISTAGEM_RELATORIO = 30
 
 def imprimir_relatorio(sucessos: int, inalterados: int, sucessos_log: list,
                        falhas: list, caminho_log: str = None, *, ignorados: list = None,
-                       avisos: list = None, interrompido: str = "") -> None:
+                       avisos: list = None, interrompido: str = "", passo1: dict = None) -> None:
     """Imprime o relatório de auditoria ao final da execução."""
     ignorados = ignorados or []
     avisos = avisos or []
@@ -210,6 +210,9 @@ def imprimir_relatorio(sucessos: int, inalterados: int, sucessos_log: list,
     print("=" * LARGURA)
     if interrompido:
         print(f"  ⚠️  Execução interrompida: {interrompido}")
+    for rotulo, quantidade in (passo1 or {}).items():
+        if quantidade:
+            _linha_relatorio(f"{rotulo} ", quantidade)
     _linha_relatorio("Atualizados com sucesso ", sucessos)
     _linha_relatorio("Inalterados (já em dia) ", inalterados)
     if ignorados:
@@ -335,8 +338,9 @@ def confirmar_arquivamento(quantidade: int, limite_simples: int, limite_bloqueio
         print(f"\n[automático] Movendo {quantidade} página(s) para a lixeira (backup em data/backup_remocoes/).")
         return True
 
-    print("\nAs páginas vão para a LIXEIRA do Notion (dá para restaurá-las de lá) e uma cópia")
-    print("de cada uma é salva antes em data/backup_remocoes/.")
+    print("\nAs páginas vão para a LIXEIRA do Notion (dá para restaurá-las de lá por 30 dias; se o")
+    print("título voltar para a lista, o script mesmo as restaura). As propriedades de cada uma")
+    print("(título, notas, Status, Tag...) são salvas antes em data/backup_remocoes/.")
     if quantidade > limite_simples:
         resposta = input(f"São {quantidade} páginas. Para confirmar, digite exatamente ARQUIVAR "
                          "(qualquer outra coisa cancela): ").strip()

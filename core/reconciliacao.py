@@ -13,7 +13,9 @@ novos. Compara as páginas da base do Notion com os IDs presentes na fonte:
   para a lixeira.
 - REMOVIDO: a página aponta para um ID que não está mais na fonte (você tirou o
   título da sua lista). Ela vai para a LIXEIRA do Notion — de onde pode ser
-  restaurada — e, antes, a página inteira é salva num backup JSON local.
+  restaurada — e, antes, as propriedades da página são salvas num backup JSON local
+  (o conteúdo escrito dentro da página não entra no backup, mas continua na lixeira).
+  Se o título voltar para a lista, a página é RESTAURADA da lixeira (indice_lixeira).
 
 Como a troca de ID é reconhecida: a página ausente da fonte e um item da fonte
 que ainda não tem página (ou cuja página é mais nova) têm o mesmo título
@@ -30,6 +32,7 @@ O módulo não conhece o CSV: recebe a fonte como {imdb_id: linha} e uma funçã
 serve a futuros adaptadores (ex.: Trakt).
 """
 
+import glob
 import json
 import os
 import re
@@ -38,7 +41,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from core import notion
+from core import log, notion
 from core.config import RAIZ_PROJETO
 
 # Backups das páginas enviadas à lixeira (a pasta data/ é ignorada pelo git).
@@ -220,6 +223,26 @@ def salvar_backup(paginas: list, prefixo: str, fonte: str = "") -> str:
     return os.path.relpath(caminho, RAIZ_PROJETO)
 
 
+def indice_lixeira(prefixo: str) -> dict:
+    """
+    {imdb_id: page_id} das páginas que esta base já mandou para a lixeira (lido dos
+    backups em data/backup_remocoes/). Serve para RESTAURAR a página — com o Status e
+    a Tag de antes — quando o título volta para a lista, em vez de criar outra.
+    """
+    indice = {}
+    for caminho in sorted(glob.glob(os.path.join(PASTA_BACKUP, f"{prefixo}_*.json")), key=os.path.getmtime):
+        try:
+            with open(caminho, encoding="utf-8") as arquivo:
+                paginas = json.load(arquivo).get("paginas", [])
+        except (OSError, ValueError):
+            continue
+        for pagina in paginas:
+            imdb_id = notion.extrair_imdb_id(pagina)
+            if imdb_id and pagina.get("id"):
+                indice[imdb_id] = pagina["id"]  # o backup mais recente prevalece
+    return indice
+
+
 def aplicar(client, plano: Plano, *, arquivar: bool, prefixo: str, fonte: str = "",
             pausa: float = 0.35) -> tuple:
     """
@@ -246,6 +269,7 @@ def aplicar(client, plano: Plano, *, arquivar: bool, prefixo: str, fonte: str = 
         if ok:
             arquivados.add(pagina["id"])
             removidos_log.append(descricao)
+            log.evento(f"LIXEIRA {descricao}")
         else:
             falhas_log.append(f"{descricao} (não foi possível mover para a lixeira: {client.ultimo_erro})")
         return ok
@@ -266,6 +290,7 @@ def aplicar(client, plano: Plano, *, arquivar: bool, prefixo: str, fonte: str = 
         # Mantém a cópia em memória coerente: a atualização seguinte usa esta página.
         troca.pagina.setdefault("properties", {}).setdefault("URL", {})["url"] = troca.url_nova
         religados_log.append(f"{troca.descricao}: {troca.id_antigo} → {troca.id_novo}")
+        log.evento(f"RELIGADO {troca.descricao}: {troca.id_antigo} → {troca.id_novo}")
 
     if arquivar:
         for remocao in plano.remocoes:

@@ -19,10 +19,11 @@ página de um título que saiu da sua lista e você preferiu não remover). Não
 para o aborto de segurança.
 """
 
+import sys
 import time
 from dataclasses import dataclass, field
 
-from core import cli, notion, reconciliacao
+from core import cli, csv_loader, log, manutencao, notion, reconciliacao
 from core.tmdb import TMDBAuthError
 
 # Status possíveis devolvidos por `processar_item`.
@@ -108,6 +109,7 @@ def _avaliar_resultado(status: str, info, nome_log: str, resultado: Resultado,
         mudancas = info or []
         print(f"[{' | '.join(mudancas)}] - [Atualizado]")
         resultado.sucessos_log.append((nome_log, mudancas))
+        log.evento(f"ATUALIZADO {nome_log}: {' | '.join(mudancas)}")
         resultado.sucessos += 1
         resultado.consecutivos = 0
     elif status == INALTERADO:
@@ -121,6 +123,7 @@ def _avaliar_resultado(status: str, info, nome_log: str, resultado: Resultado,
     else:  # FALHA
         print(f"[Falha: {info}]")
         resultado.falhas_log.append(f"{rotulo} ({info})")
+        log.evento(f"FALHA {rotulo}: {info}")
         resultado.consecutivos += 1
 
 
@@ -211,6 +214,11 @@ class Sincronizacao:
     religados_log: list = field(default_factory=list)
     removidos_log: list = field(default_factory=list)
     falhas_log: list = field(default_factory=list)
+    restaurados_log: list = field(default_factory=list)
+    ambiguos_log: list = field(default_factory=list)
+    # IDs novos de trocas de ID: nunca oferecidos como "item novo" (evita duplicata
+    # se a religação falhar ou for barrada pela trava).
+    ids_reservados: set = field(default_factory=set)
 
 
 def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
@@ -229,6 +237,7 @@ def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
 
     arquivar = False
     bloqueio = []
+    reservados = {troca.id_novo for troca in plano.trocas}
     if plano.a_arquivar:
         limite = reconciliacao.limite_bloqueio(base.total)
         arquivar = cli.confirmar_arquivamento(
@@ -252,6 +261,7 @@ def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
 
     restantes = [p for p in base.paginas if p["id"] not in arquivados]
     return Sincronizacao(restantes, religados_log=religados, removidos_log=removidos,
+                         ambiguos_log=list(plano.ambiguos), ids_reservados=reservados,
                          falhas_log=bloqueio + falhas)
 
 
@@ -308,12 +318,14 @@ def sincronizar_novos(criar_item, candidatos: list) -> tuple:
         if status == SUCESSO:
             print("[Adicionado]")
             adicionados_log.append(descricao)
+            log.evento(f"ADICIONADO {descricao}")
             if isinstance(info, dict):
                 paginas_criadas.append(info)
             consecutivas = 0
         else:
             print(f"[Falha: {info}]")
             falhas_log.append(f"{descricao} [{imdb_id}] ({info})")
+            log.evento(f"FALHA ao adicionar {descricao} [{imdb_id}]: {info}")
             consecutivas += 1
             # Mesma proteção do laço principal: falha em série = problema de sistema.
             if consecutivas >= LIMITE_FALHAS_CONSECUTIVAS:
@@ -323,3 +335,110 @@ def sincronizar_novos(criar_item, candidatos: list) -> tuple:
         time.sleep(PAUSA_ENTRE_ESCRITAS)
 
     return adicionados_log, ignorados, falhas_log, paginas_criadas
+
+
+# ----------------------------------------------------------------------
+# PASSO 1 completo (comum a filmes e séries) e encerramento da execução
+# ----------------------------------------------------------------------
+# Resumo de cada execução (lido pelo sincronizar.py para a notificação).
+RESUMOS = []
+
+
+def restaurar_da_lixeira(client, candidatos: list, prefixo: str) -> tuple:
+    """
+    Itens "novos" que já estiveram na base e foram para a lixeira (você os tirou da
+    lista e depois colocou de volta) são RESTAURADOS — com o Status, a Tag e as notas
+    de antes — em vez de recriados. Devolve (páginas_restauradas, log, candidatos_restantes).
+    Se a restauração não der (ex.: lixeira já esvaziada), o item segue como novo.
+    """
+    indice = reconciliacao.indice_lixeira(prefixo)
+    restauradas, registro, restantes = [], [], []
+    for imdb_id, row, descricao in candidatos:
+        pagina = client.restaurar_pagina(indice[imdb_id]) if imdb_id in indice else None
+        if pagina:
+            restauradas.append(pagina)
+            registro.append(descricao)
+            print(f"♻️  Voltou para a lista — restaurado da lixeira: {descricao}")
+            log.evento(f"RESTAURADO {descricao}")
+            time.sleep(PAUSA_ENTRE_ESCRITAS)
+        else:
+            restantes.append((imdb_id, row, descricao))
+    return restauradas, registro, restantes
+
+
+def passo_sincronizacao(client, fonte: dict, eh_do_tipo, construir_criador, *, coluna_titulo: str,
+                        coluna_ano: str, prefixo: str, fonte_descricao: str, textos: dict) -> Sincronizacao:
+    """
+    PASSO 1 com a sua lista do IMDb, numa única leitura da base:
+    backup local da base → trocas de ID e removidos (lixeira) → restaurar da lixeira o
+    que voltou → oferecer os novos. Devolve a base já atualizada em memória.
+
+    `construir_criador(icone)` devolve a função criar_item; `textos` traz as frases
+    específicas ("titulo", "nenhum", "encontrei", "revisar").
+    """
+    print(f"\n[PASSO 1] {textos['titulo']}")
+    print("⏳ Mapeando a base do Notion...")
+    base = client.carregar_base()
+    manutencao.salvar_backup_base(base.paginas, prefixo)
+
+    sinc = reconciliar_lista(client, base, fonte, eh_do_tipo, csv_loader.identidade,
+                             coluna_titulo=coluna_titulo, coluna_ano=coluna_ano,
+                             prefixo=prefixo, fonte_descricao=fonte_descricao)
+
+    ids_notion = {notion.extrair_imdb_id(p) for p in sinc.paginas}
+    candidatos = []
+    for imdb_id, row in fonte.items():
+        if imdb_id in ids_notion or imdb_id in sinc.ids_reservados or not eh_do_tipo(row):
+            continue
+        titulo = row.get(csv_loader.COL_TITLE, "").strip() or "(sem título)"
+        ano = row.get(csv_loader.COL_YEAR, "").strip()
+        tipo = row.get(csv_loader.COL_CATEGORY, "").strip()
+        candidatos.append((imdb_id, row, f"{titulo} ({ano}) — {tipo}"))
+    candidatos.sort(key=lambda c: c[2].lower())
+
+    restauradas, sinc.restaurados_log, candidatos = restaurar_da_lixeira(client, candidatos, prefixo)
+    sinc.paginas.extend(restauradas)
+
+    if not candidatos:
+        print(f"✔️  {textos['nenhum']} Seguindo para a atualização.")
+        return sinc
+
+    print(f"\n🆕 Encontrei {len(candidatos)} {textos['encontrei']} no CSV.")
+    if not cli.confirmar(textos["revisar"], chave_automatica="novos"):
+        print("Pulando a adição. Seguindo para a atualização.")
+        return sinc
+
+    # O ícone (já obtido na varredura) padroniza o visual dos itens novos.
+    adicionados_log, ignorados, sync_falhas, criadas = sincronizar_novos(construir_criador(base.icone),
+                                                                         candidatos)
+    cli.imprimir_relatorio_sincronizacao(len(adicionados_log), ignorados, sync_falhas)
+    # Os recém-adicionados também entram na atualização (sem reler a base).
+    sinc.paginas.extend(criadas)
+    sinc.adicionados_log.extend(adicionados_log)
+    sinc.falhas_log.extend(sync_falhas)
+    return sinc
+
+
+def concluir(titulo: str, prefixo: str, nome_base: str, res: Resultado, sinc: Sincronizacao,
+             avisos: list, fonte: str) -> None:
+    """Grava o log, imprime o relatório, registra o resumo e encerra com o código de saída."""
+    caminho_log = log.salvar_execucao(
+        titulo, res.sucessos_log, sinc.falhas_log + res.falhas_log, prefixo=prefixo,
+        adicionados_log=sinc.adicionados_log, religados_log=sinc.religados_log,
+        removidos_log=sinc.removidos_log, restaurados_log=sinc.restaurados_log,
+        ambiguos_log=sinc.ambiguos_log, ignorados_log=res.ignorados_log, avisos_log=avisos,
+        inalterados=res.inalterados, fonte=fonte, interrompido=res.interrompido)
+    passo1 = {"Adicionados ao Notion": len(sinc.adicionados_log),
+              "Restaurados da lixeira": len(sinc.restaurados_log),
+              "Religados (troca de ID)": len(sinc.religados_log),
+              "Movidos para a lixeira": len(sinc.removidos_log),
+              "A conferir à mão": len(sinc.ambiguos_log)}
+    cli.imprimir_relatorio(res.sucessos, res.inalterados, res.sucessos_log, sinc.falhas_log + res.falhas_log,
+                           caminho_log, ignorados=res.ignorados_log, avisos=avisos,
+                           interrompido=res.interrompido, passo1=passo1)
+    RESUMOS.append({"base": nome_base, "adicionados": len(sinc.adicionados_log) + len(sinc.restaurados_log),
+                    "removidos": len(sinc.removidos_log), "religados": len(sinc.religados_log),
+                    "atualizados": res.sucessos, "falhas": len(sinc.falhas_log) + len(res.falhas_log),
+                    "conferir": len(sinc.ambiguos_log), "interrompido": res.interrompido,
+                    "log": caminho_log})
+    sys.exit(codigo_de_saida(res, sinc))

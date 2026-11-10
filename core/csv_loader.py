@@ -176,7 +176,20 @@ def descobrir_arquivo_csv() -> str:
     data_mod = datetime.fromtimestamp(os.path.getmtime(mais_recente)).strftime("%d/%m/%Y %H:%M")
     print(f"✔️  CSV mais recente detectado: '{os.path.relpath(mais_recente, RAIZ_PROJETO)}' "
           f"(modificado em {data_mod})")
+    dias = idade_do_export(mais_recente)
+    if dias > DIAS_EXPORT_ANTIGO:
+        print(f"⚠️  Esse export tem {dias} dias: o que você adicionou/removeu na lista do IMDb desde")
+        print("   então ainda não chegou ao Notion. Exporte a lista de novo quando puder.")
     return mais_recente
+
+
+# Export com mais dias que isto gera um aviso (e entra na notificação do agendamento).
+DIAS_EXPORT_ANTIGO = 14
+
+
+def idade_do_export(caminho: str) -> int:
+    """Idade do arquivo, em dias inteiros."""
+    return int((datetime.now().timestamp() - os.path.getmtime(caminho)) // 86400)
 
 
 def validar_colunas(colunas, caminho: str) -> None:
