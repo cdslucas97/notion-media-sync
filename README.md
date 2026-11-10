@@ -304,7 +304,8 @@ python sincronizar.py --sempre            # roda tudo mesmo sem nada novo
 
 Ele traz o export novo da pasta Downloads, adiciona os itens novos, religa trocas de
 ID, manda para a lixeira o que saiu da lista (**até 10 por vez** — acima disso nada é
-removido e o log pede que você rode à mão) e atualiza tudo no modo COMPLETA. Ele só
+removido: o log e a notificação pedem que você rode o script com menu e digite `ARQUIVAR`,
+e o aviso se repete a cada dia até você confirmar) e atualiza tudo no modo COMPLETA. Ele só
 roda o que precisa: export novo ou notas do IMDb atualizadas → filmes e séries;
 alguma série com dados do TMDB vencidos → só séries; nada disso → encerra na hora, sem
 chamar o Notion. Ao fim, mostra uma **notificação do Windows** com o resumo (só quando

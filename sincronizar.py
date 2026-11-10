@@ -108,7 +108,8 @@ def _linha_resumo(resumo: dict) -> str:
     partes = []
     for chave, rotulo in (("adicionados", "+{} novo(s)"), ("removidos", "{} p/ lixeira"),
                           ("religados", "{} religado(s)"), ("atualizados", "{} atualizado(s)"),
-                          ("conferir", "{} a conferir"), ("falhas", "{} falha(s)")):
+                          ("conferir", "{} a conferir"), ("aguardando", "{} esperando ARQUIVAR"),
+                          ("falhas", "{} falha(s)")):
         if resumo.get(chave):
             partes.append(rotulo.format(resumo[chave]))
     if resumo.get("interrompido"):
@@ -119,14 +120,18 @@ def _linha_resumo(resumo: dict) -> str:
 def _notificar_resultado(caminho_csv: str) -> None:
     resumos = runner.RESUMOS
     houve_algo = any(r.get(c) for r in resumos for c in
-                     ("adicionados", "removidos", "religados", "atualizados", "conferir", "falhas", "interrompido"))
+                     ("adicionados", "removidos", "religados", "atualizados", "conferir", "aguardando",
+                      "falhas", "interrompido"))
     dias = csv_loader.idade_do_export(caminho_csv)
     antigo = dias > csv_loader.DIAS_EXPORT_ANTIGO
     if not (houve_algo or antigo):
         return
-    atencao = any(r.get("falhas") or r.get("conferir") or r.get("interrompido") for r in resumos)
+    atencao = any(r.get("falhas") or r.get("conferir") or r.get("aguardando") or r.get("interrompido")
+                  for r in resumos)
     linhas = ["Notion Media Sync" + (" — veja os logs" if atencao else "")]
     linhas.append(" | ".join(_linha_resumo(r) for r in resumos))
+    if any(r.get("aguardando") for r in resumos):
+        linhas.append("Muitos títulos saíram da lista: rode o script com menu e digite ARQUIVAR.")
     if antigo:
         linhas.append(f"Seu export do IMDb tem {dias} dias: exporte a lista de novo.")
     notificar(linhas)

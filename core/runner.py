@@ -219,6 +219,8 @@ class Sincronizacao:
     # IDs novos de trocas de ID: nunca oferecidos como "item novo" (evita duplicata
     # se a religação falhar ou for barrada pela trava).
     ids_reservados: set = field(default_factory=set)
+    # Páginas que saíram da fonte e esperam confirmação à mão (mais de 10 no modo sem perguntas).
+    aguardando: int = 0
 
 
 def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
@@ -237,6 +239,7 @@ def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
 
     arquivar = False
     bloqueio = []
+    aguardando = 0
     reservados = {troca.id_novo for troca in plano.trocas}
     if plano.a_arquivar:
         limite = reconciliacao.limite_bloqueio(base.total)
@@ -249,6 +252,8 @@ def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
             plano.trocas = []  # CSV suspeito: também não religa nada
         elif not arquivar:
             print("Nada foi movido para a lixeira. Esses itens serão ignorados na atualização.")
+            if cli.remocoes_aguardando(len(plano.a_arquivar), reconciliacao.LIMITE_CONFIRMACAO_SIMPLES):
+                aguardando = len(plano.a_arquivar)
 
     religados, removidos, falhas, arquivados = reconciliacao.aplicar(
         client, plano, arquivar=arquivar, prefixo=prefixo, fonte=fonte_descricao,
@@ -262,12 +267,17 @@ def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
     restantes = [p for p in base.paginas if p["id"] not in arquivados]
     return Sincronizacao(restantes, religados_log=religados, removidos_log=removidos,
                          ambiguos_log=list(plano.ambiguos), ids_reservados=reservados,
-                         falhas_log=bloqueio + falhas)
+                         falhas_log=bloqueio + falhas, aguardando=aguardando)
 
 
 def codigo_de_saida(resultado: Resultado, sinc: Sincronizacao = None) -> int:
-    """Código de saída do processo: 0 = tudo certo; 1 = houve falhas ou interrupção (útil para agendamento)."""
-    falhou = bool(resultado.falhas_log or resultado.interrompido or (sinc and sinc.falhas_log))
+    """
+    Código de saída: 0 = tudo certo; 1 = houve falhas, interrupção ou remoções esperando
+    confirmação. Com 1, o sincronizar.py não marca a rodada como feita e repete no dia
+    seguinte (de novo com a notificação) até resolver.
+    """
+    falhou = bool(resultado.falhas_log or resultado.interrompido
+                  or (sinc and (sinc.falhas_log or sinc.aguardando)))
     return 1 if falhou else 0
 
 
@@ -422,6 +432,12 @@ def passo_sincronizacao(client, fonte: dict, eh_do_tipo, construir_criador, *, c
 def concluir(titulo: str, prefixo: str, nome_base: str, res: Resultado, sinc: Sincronizacao,
              avisos: list, fonte: str) -> None:
     """Grava o log, imprime o relatório, registra o resumo e encerra com o código de saída."""
+    if sinc.aguardando:
+        script = {"filmes": "atualizar_filmes_csv.py", "series": "atualizar_series.py"}.get(prefixo, "o script")
+        avisos = list(avisos) + [
+            f"{sinc.aguardando} página(s) saíram da lista de uma vez (mais de "
+            f"{reconciliacao.LIMITE_CONFIRMACAO_SIMPLES}) e NÃO foram para a lixeira: no modo sem "
+            f"perguntas isso espera você. Rode {script} e confirme digitando ARQUIVAR."]
     caminho_log = log.salvar_execucao(
         titulo, res.sucessos_log, sinc.falhas_log + res.falhas_log, prefixo=prefixo,
         adicionados_log=sinc.adicionados_log, religados_log=sinc.religados_log,
@@ -439,6 +455,7 @@ def concluir(titulo: str, prefixo: str, nome_base: str, res: Resultado, sinc: Si
     RESUMOS.append({"base": nome_base, "adicionados": len(sinc.adicionados_log) + len(sinc.restaurados_log),
                     "removidos": len(sinc.removidos_log), "religados": len(sinc.religados_log),
                     "atualizados": res.sucessos, "falhas": len(sinc.falhas_log) + len(res.falhas_log),
-                    "conferir": len(sinc.ambiguos_log), "interrompido": res.interrompido,
+                    "conferir": len(sinc.ambiguos_log), "aguardando": sinc.aguardando,
+                    "interrompido": res.interrompido,
                     "log": caminho_log})
     sys.exit(codigo_de_saida(res, sinc))

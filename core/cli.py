@@ -29,6 +29,11 @@ def modo_automatico() -> bool:
     return _AUTO is not None
 
 
+def remocoes_aguardando(quantidade: int, limite_simples: int) -> bool:
+    """True se, no modo sem perguntas, as remoções passaram do limite e esperam você confirmar à mão."""
+    return bool(_AUTO and _AUTO["arquivar"] and quantidade > limite_simples)
+
+
 def adicionar_argumentos(parser: argparse.ArgumentParser) -> None:
     """Flags do modo não-assistido (comuns aos scripts e ao sincronizar.py)."""
     parser.add_argument("--atualizacao", choices=["completa", "parcial", "status"], default="completa",
