@@ -8,6 +8,7 @@ relatório final. Cada script apenas informa a descrição dos modos.
 
 import argparse
 import re
+import sys
 
 LARGURA = 60  # largura padrão das linhas decorativas
 
@@ -29,9 +30,17 @@ def modo_automatico() -> bool:
     return _AUTO is not None
 
 
+def _tem_terminal() -> bool:
+    """Há alguém num terminal para responder? (Rodando sem janela, como pelo pythonw, não há.)"""
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def remocoes_aguardando(quantidade: int, limite_simples: int) -> bool:
-    """True se, no modo sem perguntas, as remoções passaram do limite e esperam você confirmar à mão."""
-    return bool(_AUTO and _AUTO["arquivar"] and quantidade > limite_simples)
+    """True se, no modo sem perguntas e SEM terminal, as remoções passaram do limite e esperam você."""
+    return bool(_AUTO and _AUTO["arquivar"] and quantidade > limite_simples and not _tem_terminal())
 
 
 def adicionar_argumentos(parser: argparse.ArgumentParser) -> None:
@@ -323,6 +332,8 @@ def confirmar_arquivamento(quantidade: int, limite_simples: int, limite_bloqueio
     - Acima disso: exige digitar ARQUIVAR (evita confirmar no automático).
     - Acima de `limite_bloqueio`: recusa sem perguntar — tantos itens sumindo de uma
       vez indicam CSV errado (outra lista, export de avaliações, arquivo incompleto).
+    - Modo automático: até `limite_simples`, aplica sem perguntar; acima, pede ARQUIVAR
+      se houver terminal, senão não remove nada (vira pendência no log e na notificação).
     """
     if quantidade <= 0:
         return False
@@ -336,12 +347,14 @@ def confirmar_arquivamento(quantidade: int, limite_simples: int, limite_bloqueio
         if not _AUTO["arquivar"]:
             print("\n[automático] --remocoes manter: nada vai para a lixeira.")
             return False
-        if quantidade > limite_simples:
-            print(f"\n⚠️  [automático] São {quantidade} páginas (mais de {limite_simples}): no modo sem")
-            print("   perguntas nada é removido. Rode o script à mão para confirmar digitando ARQUIVAR.")
+        if quantidade <= limite_simples:
+            print(f"\n[automático] Movendo {quantidade} página(s) para a lixeira (backup em data/backup_remocoes/).")
+            return True
+        if not _tem_terminal():
+            print(f"\n⚠️  [automático] São {quantidade} páginas (mais de {limite_simples}) e não há terminal")
+            print("   para confirmar: nada é removido. Rode de novo num terminal e digite ARQUIVAR.")
             return False
-        print(f"\n[automático] Movendo {quantidade} página(s) para a lixeira (backup em data/backup_remocoes/).")
-        return True
+        # Você está no terminal: é a única pergunta do modo automático (digitar ARQUIVAR, abaixo).
 
     print("\nAs páginas vão para a LIXEIRA do Notion (dá para restaurá-las de lá por 30 dias; se o")
     print("título voltar para a lista, o script mesmo as restaura). As propriedades de cada uma")

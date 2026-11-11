@@ -1,7 +1,7 @@
 """
 Comando ÚNICO e sem perguntas: sincroniza FILMES e SÉRIES de uma vez.
 
-Feito para o Agendador de Tarefas do Windows (mas pode ser rodado à mão):
+Roda só quando você mandar (duplo clique em Sincronizar.bat, ou no terminal):
 
     python sincronizar.py                     # padrão: completa, adiciona novos, arquiva removidos
     python sincronizar.py --remocoes manter   # nunca manda nada para a lixeira
@@ -15,7 +15,8 @@ O que acontece sozinho:
     · nada disso → encerra na hora (curto-circuito);
 - roda os scripts no modo não-assistido: adiciona os novos, restaura da lixeira o que
   voltou, religa trocas de ID e manda para a lixeira o que saiu da lista — até 10
-  páginas por vez; acima disso, nada é removido e o log pede que você rode à mão;
+  páginas sem perguntar; acima disso, pede que você digite ARQUIVAR (a única pergunta;
+  sem terminal, nada é removido e o log e a notificação avisam);
 - limpa exports/logs antigos (core/manutencao.py) e mostra uma notificação do Windows
   quando algo aconteceu (ou precisa da sua atenção).
 
@@ -131,7 +132,7 @@ def _notificar_resultado(caminho_csv: str) -> None:
     linhas = ["Notion Media Sync" + (" — veja os logs" if atencao else "")]
     linhas.append(" | ".join(_linha_resumo(r) for r in resumos))
     if any(r.get("aguardando") for r in resumos):
-        linhas.append("Muitos títulos saíram da lista: rode o script com menu e digite ARQUIVAR.")
+        linhas.append("Muitos títulos saíram da lista: rode Sincronizar.bat e digite ARQUIVAR.")
     if antigo:
         linhas.append(f"Seu export do IMDb tem {dias} dias: exporte a lista de novo.")
     notificar(linhas)

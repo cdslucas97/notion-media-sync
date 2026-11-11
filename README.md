@@ -294,30 +294,32 @@ python atualizar_filmes_csv.py     # Filmes (principal)
 python atualizar_series.py         # Séries
 ```
 
-### ⚡ Atalho: tudo de uma vez, sem perguntas
+### ⚡ Atalho: tudo de uma vez
+
+Dê **duplo clique em `Sincronizar.bat`** (na pasta do projeto) ou rode no terminal:
 
 ```bash
-python sincronizar.py                     # filmes + séries, sem nenhuma pergunta
+python sincronizar.py                     # filmes + séries de uma vez
 python sincronizar.py --remocoes manter   # idem, mas nunca manda nada para a lixeira
 python sincronizar.py --sempre            # roda tudo mesmo sem nada novo
 ```
 
 Ele traz o export novo da pasta Downloads, adiciona os itens novos, religa trocas de
-ID, manda para a lixeira o que saiu da lista (**até 10 por vez** — acima disso nada é
-removido: o log e a notificação pedem que você rode o script com menu e digite `ARQUIVAR`,
-e o aviso se repete a cada dia até você confirmar) e atualiza tudo no modo COMPLETA. Ele só
-roda o que precisa: export novo ou notas do IMDb atualizadas → filmes e séries;
-alguma série com dados do TMDB vencidos → só séries; nada disso → encerra na hora, sem
-chamar o Notion. Ao fim, mostra uma **notificação do Windows** com o resumo (só quando
-algo mudou ou precisa da sua atenção — inclusive quando seu export tem mais de 14 dias).
-Cada script também aceita `--nao-assistido` (com `--atualizacao`, `--novos`,
+ID, manda para a lixeira o que saiu da lista e atualiza tudo no modo COMPLETA. A única
+pergunta aparece quando **mais de 10** títulos saem da lista de uma vez: aí ele pede que
+você digite `ARQUIVAR` (rodando sem terminal, nada é removido, e o log e a notificação
+avisam). Ele só roda o que precisa: export novo ou notas do IMDb atualizadas → filmes e
+séries; alguma série com dados do TMDB vencidos → só séries; nada disso → encerra na
+hora, sem chamar o Notion. Ao fim, mostra uma **notificação do Windows** com o resumo (só
+quando algo mudou ou precisa da sua atenção — inclusive quando seu export tem mais de 14
+dias). Cada script também aceita `--nao-assistido` (com `--atualizacao`, `--novos`,
 `--remocoes`); sem flags, o menu interativo continua igual.
 
-**Agendado no Windows:** a tarefa "Notion Media Sync" do Agendador de Tarefas roda
-`sincronizar.py` todo dia às 20:00 (ou assim que o PC ligar, se estava desligado), em
-segundo plano. Seu único trabalho passa a ser **exportar e baixar a lista no IMDb**.
-Para conferir: abra os arquivos mais recentes de `logs/`. Para mudar o horário ou
-desligar: Agendador de Tarefas → Biblioteca → "Notion Media Sync".
+**Só roda quando você manda** — não há agendamento. O fluxo é: exportar e baixar a lista
+no IMDb → duplo clique em `Sincronizar.bat` → ler o resumo (a janela espera você
+apertar uma tecla). Evite editar as bases no Notion durante a execução (de 1 a 5
+minutos): o script só grava as colunas que mudaram, mas, se você mexer na mesma coluna
+do mesmo título nesse meio-tempo, fica valendo o que o script gravar.
 
 ### Passo a passo (modo interativo)
 
@@ -488,7 +490,7 @@ O `Status` é atualizado no modo **COMPLETA** (junto com o resto) ou no modo **S
 
 | Script | Para quê | Fonte dos dados |
 |---|---|---|
-| **`sincronizar.py`** | Filmes **e** séries, sem perguntas (é o que o agendamento roda) | os dois abaixo |
+| **`sincronizar.py`** | Filmes **e** séries, sem perguntas (é o que o `Sincronizar.bat` roda) | os dois abaixo |
 | **`atualizar_filmes_csv.py`** | Filmes (com menu) | CSV do IMDb + notas oficiais do IMDb |
 | **`atualizar_series.py`** | Séries (com menu) | CSV do IMDb + notas oficiais do IMDb + TMDB |
 
@@ -534,7 +536,8 @@ notion-media-sync/
 │   ├── manutencao.py         #   Backup local da base e limpeza de arquivos antigos
 │   ├── cli.py                #   Menu padronizado, modo sem perguntas e relatório
 │   └── runner.py             #   Laço de processamento e PASSO 1 (comum a filmes e séries)
-├── sincronizar.py             # Comando único, sem perguntas (agendamento)
+├── Sincronizar.bat            # Duplo clique: roda o sincronizar.py e espera você ler
+├── sincronizar.py             # Comando único: filmes + séries
 ├── atualizar_filmes_csv.py    # Entrypoint: filmes
 ├── atualizar_series.py        # Entrypoint: séries
 ├── data/                      # Exports, backups e caches (ver tabela acima)

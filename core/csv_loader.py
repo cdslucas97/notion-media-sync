@@ -183,7 +183,7 @@ def descobrir_arquivo_csv() -> str:
     return mais_recente
 
 
-# Export com mais dias que isto gera um aviso (e entra na notificação do agendamento).
+# Export com mais dias que isto gera um aviso (e entra na notificação do fim da execução).
 DIAS_EXPORT_ANTIGO = 14
 
 

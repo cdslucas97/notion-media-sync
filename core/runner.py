@@ -273,8 +273,8 @@ def reconciliar_lista(client, base, fonte: dict, eh_do_tipo, identidade, *,
 def codigo_de_saida(resultado: Resultado, sinc: Sincronizacao = None) -> int:
     """
     Código de saída: 0 = tudo certo; 1 = houve falhas, interrupção ou remoções esperando
-    confirmação. Com 1, o sincronizar.py não marca a rodada como feita e repete no dia
-    seguinte (de novo com a notificação) até resolver.
+    confirmação. Com 1, o sincronizar.py não marca a rodada como feita: a próxima execução
+    refaz tudo e avisa de novo.
     """
     falhou = bool(resultado.falhas_log or resultado.interrompido
                   or (sinc and (sinc.falhas_log or sinc.aguardando)))
@@ -433,11 +433,10 @@ def concluir(titulo: str, prefixo: str, nome_base: str, res: Resultado, sinc: Si
              avisos: list, fonte: str) -> None:
     """Grava o log, imprime o relatório, registra o resumo e encerra com o código de saída."""
     if sinc.aguardando:
-        script = {"filmes": "atualizar_filmes_csv.py", "series": "atualizar_series.py"}.get(prefixo, "o script")
         avisos = list(avisos) + [
             f"{sinc.aguardando} página(s) saíram da lista de uma vez (mais de "
-            f"{reconciliacao.LIMITE_CONFIRMACAO_SIMPLES}) e NÃO foram para a lixeira: no modo sem "
-            f"perguntas isso espera você. Rode {script} e confirme digitando ARQUIVAR."]
+            f"{reconciliacao.LIMITE_CONFIRMACAO_SIMPLES}) e NÃO foram para a lixeira: sem terminal "
+            "não havia como confirmar. Rode de novo num terminal (ex.: Sincronizar.bat) e digite ARQUIVAR."]
     caminho_log = log.salvar_execucao(
         titulo, res.sucessos_log, sinc.falhas_log + res.falhas_log, prefixo=prefixo,
         adicionados_log=sinc.adicionados_log, religados_log=sinc.religados_log,

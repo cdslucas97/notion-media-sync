@@ -17,8 +17,8 @@ absoluta: mínimo esforço manual recorrente. Simplicidade > completude. Custo z
 
 ## Ambiente
 - Pasta do projeto: C:\src\notion-media-sync (renomeada; nome antigo: notion-imdb-sync)
-- Windows + PowerShell. Python 3.14 em venv local (.venv) — o Agendador usa
-  C:\src\notion-media-sync\.venv\Scripts\pythonw.exe (sem janela)
+- Windows + PowerShell. Python 3.14 em venv local (.venv) — Sincronizar.bat chama
+  .venv\Scripts\python.exe sincronizar.py
 - requirements.txt validado como completo: apenas requests e python-dotenv
   (cliente Notion é caseiro sobre requests — não há SDK do Notion)
 - Credenciais em .env (NOTION_TOKEN, NOTION_DB_MOVIES, NOTION_DB_SERIES, TMDB_API_KEY),
@@ -38,15 +38,16 @@ absoluta: mínimo esforço manual recorrente. Simplicidade > completude. Custo z
   manutencao.py (backup da base em data/backup_notion, retenção de exports/logs) · cli.py
   (menus, modo não-assistido, relatório) · runner.py (laço sobre a base em memória,
   IGNORADO, kill-switch, PASSO 1 comum, restaurar da lixeira, concluir/RESUMOS)
-- Entrypoints: sincronizar.py (filmes+séries sem perguntas; decide o que rodar; retenção;
+- Entrypoints: Sincronizar.bat (duplo clique) → sincronizar.py (filmes+séries sem perguntas,
+  exceto ARQUIVAR se >10 remoções e houver terminal; decide o que rodar; retenção;
   notificação do Windows) · atualizar_filmes_csv.py · atualizar_series.py (com menu, ou
   --nao-assistido). O antigo atualizar_filmes_tmdb.py e os scripts Trakt foram REMOVIDOS
   em 10/11/2026 (estão no histórico do git).
 - Fluxo: export da lista do IMDb (data/, o mais recente) → PASSO 1 com UMA leitura da base
   (backup local → trocas de ID → lixeira → restaurar o que voltou → novos) → atualização
   reaproveitando a mesma leitura, gravando só o delta.
-- Agendamento: tarefa "Notion Media Sync" (Agendador), diária 20:00, StartWhenAvailable.
-  sincronizar.py só roda filmes+séries se houver export novo ou notas novas; só séries se
+- Execução: SÓ MANUAL (Sincronizar.bat), ~2×/mês. A tarefa agendada foi removida em
+  10/11/2026 a pedido do usuário. sincronizar.py só roda filmes+séries se houver export novo ou notas novas; só séries se
   algum cache do TMDB venceu; senão encerra sem chamar o Notion.
 - Base (10/11/2026): 1.728 filmes · 278 séries · CSV com 2.006 registros.
 
@@ -78,7 +79,7 @@ Título Original (Text) | Status (tipo Status)
   estruturais ficam como estão no Notion).
 - Remoções (decisão do usuário em 04/11/2026): o que sai da fonte vai para a LIXEIRA do
   Notion (in_trash, restaurável) — nunca exclusão definitiva —, com confirmação (no modo
-  sem perguntas, só até 10 por vez), backup das propriedades em data/backup_remocoes/
+  sem perguntas: até 10 direto; acima, pede ARQUIVAR no terminal), backup das propriedades em data/backup_remocoes/
   (nunca apagado) e travas (>10 exige digitar ARQUIVAR; >25% da base bloqueia). Item que
   volta para a lista é RESTAURADO da lixeira, não recriado. Troca de ID do IMDb → religar
   a página antiga (só a URL; exige mesmo título e mesmo ano), nunca duplicar.
@@ -132,8 +133,9 @@ Título Original (Text) | Status (tipo Status)
 - Livros: Hardcover como fonte (greenfield — usuário não registra leituras hoje)
 - Jogos: Steam automático; PlayStation experimental (psnawp, nunca pilar);
   Switch manual por decisão explícita
-- Agendamento: Task Scheduler (feito). GitHub Actions não serve enquanto a fonte for um
-  CSV que só existe no PC do usuário.
+- Agendamento: NÃO usar (decisão do usuário em 10/11/2026). Ele quer rodar só quando
+  mandar (~2×/mês) e não quer o script rodando enquanto edita o Notion. A tarefa do
+  Agendador foi removida — não recriar nem propor execução automática.
 
 ## Estado da Fase 0
 - (1) modo não-assistido — FEITO (flags + sincronizar.py; sem flags = menu).
